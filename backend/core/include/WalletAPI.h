@@ -23,7 +23,7 @@ struct SendTransactionResult {
 struct ReceiveInfo {
     std::string address;
     uint64_t confirmed_balance;
-    uint64_t unconfirmed_balance;
+    int64_t unconfirmed_balance;
     uint32_t transaction_count;
     std::vector<std::string> recent_transactions;
 };
@@ -35,7 +35,7 @@ struct BitcoinProviderConfig {
     std::string rpcUrl;
     std::string rpcUsername;
     std::string rpcPassword;
-    bool allowInsecureHttp = true;
+    bool allowInsecureHttp = false;
     bool enableFallback = true;
 };
 
@@ -89,7 +89,7 @@ class SimpleWallet {
     bool ValidateAddress(const std::string& address);
     uint64_t EstimateTransactionFee();
     uint64_t ConvertBTCToSatoshis(double btc_amount);
-    double ConvertSatoshisToBTC(uint64_t satoshis);
+    double ConvertSatoshisToBTC(int64_t satoshis);
 
     // For testing/demo purposes
     std::string GetNetworkInfo();
@@ -168,8 +168,8 @@ struct LitecoinSendResult {
 // Litecoin Receive Info (similar to Bitcoin)
 struct LitecoinReceiveInfo {
     std::string address;
-    uint64_t confirmed_balance;    // In litoshis
-    uint64_t unconfirmed_balance;  // In litoshis
+    uint64_t confirmed_balance;   // In litoshis
+    int64_t unconfirmed_balance;  // In litoshis
     uint32_t transaction_count;
     std::vector<std::string> recent_transactions;
 };
@@ -203,7 +203,7 @@ class LitecoinWallet {
     bool ValidateAddress(const std::string& address);
     uint64_t EstimateTransactionFee();
     uint64_t ConvertLTCToLitoshis(double ltc_amount);
-    double ConvertLitoshisToLTC(uint64_t litoshis);
+    double ConvertLitoshisToLTC(int64_t litoshis);
 
     // For testing/demo purposes
     std::string GetNetworkInfo();

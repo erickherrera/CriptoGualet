@@ -187,6 +187,7 @@ SendTransactionResult SimpleWallet::SendFunds(
     tx_request.input_addresses = from_addresses;
     tx_request.outputs.emplace_back(to_address, amount_satoshis);
     tx_request.fees = fee_satoshis;
+    tx_request.enable_rbf = enable_rbf;
 
     // Create the transaction skeleton
     auto create_result = client->CreateTransaction(tx_request);
@@ -200,12 +201,8 @@ SendTransactionResult SimpleWallet::SendFunds(
         return result;
     }
 
-    // BIP125 RBF Opt-in: Set sequence number of inputs
-    if (enable_rbf) {
-        for (auto& input : create_result->tx.inputs) {
-            input.sequence = Crypto::TransactionInput::SEQUENCE_RBF_ENABLED;
-        }
-    }
+    // BIP-125 RBF opt-in was included in the txs/new request so the sequence is
+    // covered by the signing hashes returned by BlockCypher.
 
     // Sign the transaction
     // BlockCypher provides hashes to sign in the 'tosign' array
@@ -463,7 +460,7 @@ uint64_t SimpleWallet::ConvertBTCToSatoshis(double btc_amount) {
     return static_cast<uint64_t>(std::round(btc_amount * 100000000.0));
 }
 
-double SimpleWallet::ConvertSatoshisToBTC(uint64_t satoshis) {
+double SimpleWallet::ConvertSatoshisToBTC(int64_t satoshis) {
     return static_cast<double>(satoshis) / 100000000.0;
 }
 
@@ -980,7 +977,7 @@ uint64_t LitecoinWallet::ConvertLTCToLitoshis(double ltc_amount) {
     return static_cast<uint64_t>(std::round(ltc_amount * 100000000.0));
 }
 
-double LitecoinWallet::ConvertLitoshisToLTC(uint64_t litoshis) {
+double LitecoinWallet::ConvertLitoshisToLTC(int64_t litoshis) {
     return static_cast<double>(litoshis) / 100000000.0;
 }
 

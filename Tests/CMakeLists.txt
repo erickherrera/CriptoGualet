@@ -80,6 +80,7 @@ add_criptogualet_tool(test_2fa "test_2fa.cpp")
 if(TARGET BlockCypher)
   add_criptogualet_tool(test_blockcypher_api "test_blockcypher_api.cpp")
   target_link_libraries(test_blockcypher_api PRIVATE BlockCypher)
+  target_link_libraries(test_signing_robustness PRIVATE BlockCypher EthereumService)
 endif()
 
 # Custom target to run all session tests

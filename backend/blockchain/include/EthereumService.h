@@ -96,6 +96,7 @@ class IEthereumProvider {
 class EthereumClient {
   public:
     explicit EthereumClient(const std::string& network = "mainnet");
+    ~EthereumClient();
 
     void SetApiToken(const std::string& token);
     void SetNetwork(const std::string& network);
@@ -150,6 +151,7 @@ class EthereumClient {
 class EtherscanProvider : public IEthereumProvider {
   public:
     EtherscanProvider(const std::string& network, const std::string& apiToken = "");
+    ~EtherscanProvider() override;
 
     std::optional<AddressBalance> GetAddressBalance(const std::string& address) override;
     std::optional<std::vector<Transaction>> GetTransactionHistory(const std::string& address,
@@ -170,7 +172,9 @@ class EtherscanProvider : public IEthereumProvider {
     std::string m_apiToken;
     std::string m_baseUrl;
     void updateBaseUrl();
-    std::string makeRequest(const std::string& endpoint);
+    // A non-empty postHex sends the signed transaction in a POST form field
+    // instead of exposing it in the request URL.
+    std::string makeRequest(const std::string& endpoint, const std::string& postHex = "");
 };
 
 }  // namespace EthereumService

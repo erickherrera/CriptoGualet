@@ -1,3 +1,4 @@
+#include "../backend/blockchain/include/BitcoinProvider.h"
 #include "../backend/blockchain/include/BlockCypher.h"
 #include "../backend/core/include/Crypto.h"
 #include "../backend/utils/include/RLPEncoder.h"
@@ -99,12 +100,70 @@ void testBitcoinMultiKeySigning() {
     TEST_PASS();
 }
 
+void testBlockchainApiSecurityValidation() {
+    TEST_START("Blockchain API Security Validation");
+
+    BlockCypher::BlockCypherClient client("btc/test3");
+    const std::string address = "mjSk1Ny9spzU2fouzYgLqGUD8U41iR35QN";
+
+    TEST_ASSERT(client.IsValidAddress(address), "Valid testnet address should be accepted");
+    TEST_ASSERT(!client.IsValidAddress("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"),
+                "Mainnet address must be rejected on testnet");
+    TEST_ASSERT(!client.GetAddressBalance("invalid_address"), "Reject malformed address input");
+    TEST_ASSERT(!client.GetAddressTransactions(address, 0), "Reject zero history limit");
+    TEST_ASSERT(!client.GetAddressTransactions(address, 1001), "Reject excessive history limit");
+    TEST_ASSERT(!client.GetTransaction(std::string(64, 'z')), "Reject non-hex transaction hash");
+
+    BlockCypher::CreateTransactionRequest request;
+    request.input_addresses = {address};
+    request.outputs.emplace_back(address, 0);
+    TEST_ASSERT(!client.CreateTransaction(request), "Reject zero-value transaction output");
+
+    BlockCypher::CreateTransactionResponse signedTx;
+    signedTx.tosign = {std::string(64, 'a')};
+    signedTx.signatures = {std::string(128, 'b')};
+    signedTx.pubkeys = {std::string(66, 'c')};
+    TEST_ASSERT(!client.SendSignedTransaction(signedTx),
+                "Reject signed transaction without original tx envelope");
+    signedTx.raw_tx_json = "{}";
+    signedTx.signatures.clear();
+    TEST_ASSERT(!client.SendSignedTransaction(signedTx),
+                "Reject mismatched signature and signing-hash counts");
+
+    TEST_ASSERT(!client.SendRawTransaction("xyz"), "Reject non-hex raw transaction");
+    TEST_ASSERT(!client.SendRawTransaction("0"), "Reject odd-length raw transaction");
+
+    client.SetNetwork("btc/main;unexpected");
+    TEST_ASSERT(!client.EstimateFees(), "Reject unsupported BlockCypher network");
+    TEST_ASSERT(!client.IsValidAddress(address), "Address validation fails closed on bad network");
+
+    BitcoinProviders::ProviderConfig config;
+    TEST_ASSERT(!config.allowInsecureHttp, "Insecure RPC HTTP must be disabled by default");
+    config.type = BitcoinProviders::ProviderType::BitcoinRpc;
+    config.rpcUrl = "file:///etc/passwd";
+    config.allowInsecureHttp = true;
+    TEST_ASSERT(!BitcoinProviders::CreateProvider(config), "Reject non-HTTP RPC schemes");
+    config.rpcUrl = "http://localhost:8332";
+    config.allowInsecureHttp = false;
+    TEST_ASSERT(!BitcoinProviders::CreateProvider(config), "Reject insecure RPC HTTP by default");
+    config.rpcUrl = "https://user:password@localhost:8332";
+    TEST_ASSERT(!BitcoinProviders::CreateProvider(config),
+                "Reject credentials embedded in RPC URL");
+    config.rpcUrl = "http://localhost:8332";
+    config.allowInsecureHttp = true;
+    TEST_ASSERT(BitcoinProviders::CreateProvider(config) != nullptr,
+                "Allow local RPC HTTP only with explicit opt-in");
+
+    TEST_PASS();
+}
+
 int main() {
     TestUtils::printTestHeader("Transaction Signing Robustness Tests");
 
     testRLPDecimalEncoding();
     testBitcoinScriptGeneration();
     testBitcoinMultiKeySigning();
+    testBlockchainApiSecurityValidation();
 
     TestUtils::printTestSummary("Signing Robustness");
     TestUtils::waitForUser();

@@ -3,7 +3,9 @@
 #include "../backend/utils/include/RLPEncoder.h"
 #include "include/TestUtils.h"
 #include <cassert>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -139,6 +141,16 @@ class MockFailProvider : public EthereumService::IEthereumProvider {
     }
 };
 
+class MockNonceProvider : public MockFailProvider {
+  public:
+    std::optional<uint64_t> GetTransactionCount(const std::string&) override {
+        return 0;
+    }
+    std::string Name() const override {
+        return "MockNonce";
+    }
+};
+
 void testFallbackLogic() {
     TEST_START("Ethereum Provider Fallback Logic");
 
@@ -196,7 +208,14 @@ void testRLPEncodingEdgeCases() {
     std::vector<uint8_t> empty_encoded = RLP::Encoder::EncodeDecimal("");
     std::string empty_hex = RLP::Encoder::BytesToHex(empty_encoded);
     TEST_ASSERT(empty_hex == "0x80", "Empty string should encode to 0x80");
-    std::cout << "    Empty string encoded: " << empty_hex << std::endl;
+    // Long lists must retain their payload after the length prefix.
+    std::vector<std::vector<uint8_t>> long_items = {
+        RLP::Encoder::EncodeString(std::string(60, 'a'))};
+    std::vector<uint8_t> long_list = RLP::Encoder::EncodeList(long_items);
+    TEST_ASSERT(long_list.size() == 64 && long_list[0] == 0xf8 && long_list[1] == 62 &&
+                    long_list.back() == static_cast<uint8_t>('a'),
+                "Long RLP list must preserve its payload");
+    std::cout << "    Long RLP list encoded with payload preserved" << std::endl;
 
     TEST_PASS();
 }
@@ -454,6 +473,91 @@ void testChainIdEdgeCases() {
     TEST_PASS();
 }
 
+void testTransactionSigningSecurity() {
+    TEST_START("Ethereum Transaction Signing Security");
+
+    const std::string privateKey = std::string(63, '0') + "1";
+    const std::string sender = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf";
+    const std::string recipient = "0x2b5ad5c4795c026514f8317c7a215e218dccd6cf";
+    const std::string value = "1000000000000000000";
+    const std::string maxFee = "2000000000";
+    const std::string maxPriorityFee = "1000000000";
+
+    EthereumService::EthereumClient client("mainnet");
+    client.ClearProviders();
+    client.AddProvider(std::make_unique<MockNonceProvider>());
+
+    auto legacy =
+        client.CreateSignedTransaction(sender, recipient, value, maxFee, 21000, privateKey, 1);
+    TEST_ASSERT(legacy && legacy->rfind("0x", 0) == 0 && legacy->size() > 100,
+                "Create valid legacy transaction offline");
+
+    auto eip1559 = client.CreateEIP1559Transaction(sender, recipient, value, maxFee, maxPriorityFee,
+                                                   21000, privateKey, 1);
+    TEST_ASSERT(eip1559 && eip1559->rfind("0x02", 0) == 0 && eip1559->size() > 100,
+                "Create valid EIP-1559 transaction offline");
+
+    TEST_ASSERT(
+        !client.CreateSignedTransaction(recipient, sender, value, maxFee, 21000, privateKey, 1),
+        "Reject private key that does not match sender");
+    TEST_ASSERT(!client.CreateEIP1559Transaction(sender, recipient, "1.0", maxFee, maxPriorityFee,
+                                                 21000, privateKey, 1),
+                "Reject non-integer Wei amount");
+    TEST_ASSERT(!client.CreateEIP1559Transaction(sender, recipient, "01", maxFee, maxPriorityFee,
+                                                 21000, privateKey, 1),
+                "Reject non-canonical decimal amount");
+    TEST_ASSERT(!client.CreateEIP1559Transaction(sender, recipient, value, maxPriorityFee, maxFee,
+                                                 21000, privateKey, 1),
+                "Reject priority fee above maximum fee");
+    TEST_ASSERT(!client.CreateEIP1559Transaction(sender, recipient, value, maxFee, maxPriorityFee,
+                                                 0, privateKey, 1),
+                "Reject zero gas limit");
+    TEST_ASSERT(!client.CreateEIP1559Transaction(sender, recipient, value, maxFee, maxPriorityFee,
+                                                 21000, privateKey, 0),
+                "Reject zero chain ID");
+    TEST_ASSERT(
+        !client.CreateSignedTransaction(sender, "0x0000000000000000000000000000000000000000", value,
+                                        maxFee, 21000, privateKey, 1),
+        "Reject zero-address recipient");
+    TEST_ASSERT(!client.CreateSignedTransaction(sender, recipient, value, maxFee, 21000, privateKey,
+                                                std::numeric_limits<uint64_t>::max()),
+                "Reject overflowing EIP-155 chain ID");
+
+    TEST_ASSERT(!client.BroadcastTransaction("0xzz"), "Reject invalid raw transaction hex");
+    TEST_ASSERT(!client.BroadcastTransaction("0x0"), "Reject odd-length raw transaction hex");
+    TEST_ASSERT(!client.GetTransactionHistory(sender, 0), "Reject zero history limit");
+    TEST_ASSERT(!client.GetAddressBalance("invalid"),
+                "Reject malformed address at client boundary");
+
+    client.AddProvider(nullptr);
+    TEST_ASSERT(client.GetTransactionCount(sender).has_value(),
+                "Null providers are ignored without breaking existing providers");
+
+    TEST_PASS();
+}
+
+void testNetworkAndConversionSecurity() {
+    TEST_START("Ethereum Network and Conversion Security");
+
+    EthereumService::EtherscanProvider unsupportedProvider("unsupported-network");
+    TEST_ASSERT(!unsupportedProvider.GetGasPrice(), "Unsupported Etherscan network fails closed");
+
+    EthereumService::EthereumClient client("mainnet");
+    client.SetNetwork("unsupported-network");
+    TEST_ASSERT(!client.GetGasPrice(), "Client does not silently fall back to mainnet");
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double infinity = std::numeric_limits<double>::infinity();
+    TEST_ASSERT(client.EthToWei(nan) == "0", "Reject NaN ETH conversion");
+    TEST_ASSERT(client.EthToWei(infinity) == "0", "Reject infinite ETH conversion");
+    TEST_ASSERT(client.GweiToWei(nan) == "0", "Reject NaN Gwei conversion");
+    TEST_ASSERT(client.GweiToWei(infinity) == "0", "Reject infinite Gwei conversion");
+    TEST_ASSERT(client.WeiToEth("-1") == 0.0, "Reject negative Wei string");
+    TEST_ASSERT(client.WeiToEth("1e3") == 0.0, "Reject non-decimal Wei string");
+
+    TEST_PASS();
+}
+
 int main() {
     TestUtils::printTestHeader("Ethereum Transaction Robustness Tests");
 
@@ -469,6 +573,8 @@ int main() {
     testWeiConversions();
     testGweiConversions();
     testChainIdEdgeCases();
+    testTransactionSigningSecurity();
+    testNetworkAndConversionSecurity();
 
     TestUtils::printTestSummary("Ethereum Robustness Tests");
 

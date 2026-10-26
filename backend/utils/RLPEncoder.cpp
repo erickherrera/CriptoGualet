@@ -84,10 +84,12 @@ std::vector<uint8_t> Encoder::EncodeList(const std::vector<std::vector<uint8_t>>
         result.push_back(0xc0 + static_cast<uint8_t>(payload.size()));
         result.insert(result.end(), payload.begin(), payload.end());
         return result;
-    } else {
-        // Long list
-        return encodeLength(payload.size(), 0xc0);
     }
+
+    // Long list: preserve both the length prefix and the payload.
+    std::vector<uint8_t> result = encodeLength(payload.size(), 0xc0);
+    result.insert(result.end(), payload.begin(), payload.end());
+    return result;
 }
 
 std::vector<uint8_t> Encoder::HexToBytes(const std::string& hex) {

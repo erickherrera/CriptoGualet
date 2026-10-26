@@ -13,7 +13,7 @@ if(BLOCKCYPHER_AVAILABLE)
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_SOURCE_DIR}/backend/repository/include"
   )
-  target_link_libraries(BlockCypher PRIVATE cpr::cpr nlohmann_json::nlohmann_json Repository)
+  target_link_libraries(BlockCypher PRIVATE cpr::cpr nlohmann_json::nlohmann_json Repository Crypto)
 
   # Price Service Library
   message(STATUS "Building Price Service")

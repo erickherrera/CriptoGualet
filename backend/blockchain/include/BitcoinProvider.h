@@ -18,14 +18,14 @@ struct ProviderConfig {
     std::string rpcUrl;
     std::string rpcUsername;
     std::string rpcPassword;
-    bool allowInsecureHttp = true;
+    bool allowInsecureHttp = false;
     bool enableFallback = true;
 };
 
 struct AddressInfo {
     std::string address;
     uint64_t confirmedBalance = 0;
-    uint64_t unconfirmedBalance = 0;
+    int64_t unconfirmedBalance = 0;
     uint32_t transactionCount = 0;
     std::vector<std::string> recentTransactions;
 };

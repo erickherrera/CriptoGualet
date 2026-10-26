@@ -10,7 +10,7 @@ namespace BlockCypher {
 struct AddressBalance {
     std::string address;
     uint64_t balance;
-    uint64_t unconfirmed_balance;
+    int64_t unconfirmed_balance;
     uint32_t n_tx;
     std::string final_balance_str;
     std::string unconfirmed_balance_str;
@@ -58,10 +58,15 @@ struct CreateTransactionRequest {
     std::vector<std::string> input_addresses;
     std::vector<std::pair<std::string, uint64_t>> outputs;  // address, value pairs
     uint64_t fees = 0;                                      // Optional, will be calculated if 0
+    // Request BIP-125 opt-in before BlockCypher creates the signing hashes.
+    bool enable_rbf = false;
 };
 
 struct CreateTransactionResponse {
     Transaction tx;
+    // Original unsigned transaction object returned by BlockCypher. It must be
+    // sent back unchanged with the signatures; the parsed tx above is for display.
+    std::string raw_tx_json;
     std::vector<std::string> tosign;
     std::vector<std::string> signatures;
     std::vector<std::string> pubkeys;
@@ -77,6 +82,7 @@ class BlockCypherClient {
   public:
     explicit BlockCypherClient(const std::string& network = "btc/main",
                                const std::string& token = "");
+    ~BlockCypherClient();
 
     // Address operations
     std::optional<AddressBalance> GetAddressBalance(const std::string& address);
