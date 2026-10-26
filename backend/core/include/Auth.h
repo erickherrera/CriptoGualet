@@ -18,13 +18,21 @@ enum class AuthResult {
     WEAK_PASSWORD,
     INVALID_USERNAME,
     RATE_LIMITED,
-    SYSTEM_ERROR
+    SYSTEM_ERROR,
+    TWO_FACTOR_REQUIRED
+};
+
+enum class TwoFactorStatus {
+    DISABLED,
+    ENABLED,
+    ERROR_STATUS  // Avoid colliding with the Windows ERROR macro.
 };
 
 struct AuthResponse {
     AuthResult result;
     std::string message;
     std::string sessionId{};
+    std::string preAuthToken{};
     bool success() const {
         return result == AuthResult::SUCCESS;
     }
@@ -44,12 +52,17 @@ AuthResponse RegisterUser(const std::string& username, const std::string& passwo
 AuthResponse RegisterUserWithMnemonic(const std::string& username, const std::string& password,
                                       std::vector<std::string>& outMnemonic);
 
-// Returns detailed result of login attempt with rate limiting
+// Returns detailed result of login attempt with rate limiting.
+// When 2FA is enabled, returns TWO_FACTOR_REQUIRED and a short-lived preAuthToken
+// that must be passed to VerifyTwoFactorCode.
 AuthResponse LoginUser(const std::string& username, const std::string& password);
 
 // In namespace Auth:
+// Reveals the wallet seed after re-authentication. When 2FA is enabled, a valid TOTP
+// code must also be supplied; otherwise TWO_FACTOR_REQUIRED is returned.
 AuthResponse RevealSeed(const std::string& username, const std::string& password,
-                        std::string& outSeedHex, std::optional<std::string>& outMnemonic);
+                        std::string& outSeedHex, std::optional<std::string>& outMnemonic,
+                        const std::string& totpCode = "");
 
 AuthResponse RestoreFromSeed(const std::string& username, const std::string& mnemonicText,
                              const std::string& passphrase, const std::string& passwordForReauth);
@@ -84,8 +97,11 @@ bool DeriveSecureEncryptionKey(std::string& outKey);
 // ===== TOTP Two-Factor Authentication =====
 // Uses authenticator apps like Google Authenticator, Authy, Microsoft Authenticator
 
-// Check if 2FA is enabled for a user
-// Returns true if totp_enabled = 1 in database
+// Check if 2FA is enabled for a user. Security-sensitive callers should use
+// GetTwoFactorStatus so database errors can be distinguished from "disabled".
+TwoFactorStatus GetTwoFactorStatus(const std::string& username);
+
+// Compatibility helper. Fails closed: returns true when the status cannot be read.
 bool IsTwoFactorEnabled(const std::string& username);
 
 // Generate a new TOTP secret for enabling 2FA
@@ -99,13 +115,16 @@ struct TwoFactorSetupData {
 };
 TwoFactorSetupData InitiateTwoFactorSetup(const std::string& username, const std::string& password);
 
-// Confirm 2FA setup by verifying a TOTP code
-// This enables 2FA for the user if the code is valid
-AuthResponse ConfirmTwoFactorSetup(const std::string& username, const std::string& totpCode);
+// Confirm 2FA setup by verifying a TOTP code.
+// This enables 2FA and generates new one-time backup codes. The plaintext codes are
+// returned through outBackupCodes and are never retrievable again.
+AuthResponse ConfirmTwoFactorSetup(const std::string& username, const std::string& totpCode,
+                                   std::vector<std::string>* outBackupCodes = nullptr);
 
-// Verify a TOTP code for login (when 2FA is enabled)
-// Returns SUCCESS if code is valid, INVALID_CREDENTIALS if code is wrong
-AuthResponse VerifyTwoFactorCode(const std::string& username, const std::string& totpCode);
+// Verify a TOTP code for login (when 2FA is enabled).
+// Requires the short-lived preAuthToken returned by LoginUser.
+AuthResponse VerifyTwoFactorCode(const std::string& username, const std::string& totpCode,
+                                 const std::string& preAuthToken);
 
 // Disable 2FA for a user (requires password and current TOTP code)
 // 1. Verifies user's password
@@ -114,8 +133,8 @@ AuthResponse VerifyTwoFactorCode(const std::string& username, const std::string&
 AuthResponse DisableTwoFactor(const std::string& username, const std::string& password,
                               const std::string& totpCode);
 
-// Get backup codes for 2FA recovery (generated when 2FA is enabled)
-// These are one-time use codes that can be used if authenticator is lost
+// Deprecated: backup codes are hashed at rest and shown only once by
+// ConfirmTwoFactorSetup. This function no longer returns codes.
 struct BackupCodesResult {
     std::vector<std::string> codes;
     bool success;
@@ -123,7 +142,9 @@ struct BackupCodesResult {
 };
 BackupCodesResult GetBackupCodes(const std::string& username, const std::string& password);
 
-// Use a backup code to disable 2FA (for account recovery)
-AuthResponse UseBackupCode(const std::string& username, const std::string& backupCode);
+// Use a backup code to disable 2FA (for account recovery). Requires the account
+// password, and the code is hashed before comparison.
+AuthResponse UseBackupCode(const std::string& username, const std::string& password,
+                           const std::string& backupCode);
 
 }  // namespace Auth

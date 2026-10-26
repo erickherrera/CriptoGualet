@@ -7,6 +7,7 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <thread>
 
 extern "C" {
@@ -391,28 +392,54 @@ class TwoFactorAuthTests {
         std::string validCode = Crypto::GenerateTOTP(secret);
         Auth::ConfirmTwoFactorSetup(testUsername, validCode);
 
-        // Test login - should require TOTP
+        // Test login - should require TOTP and return a pre-auth token
+        Auth::AuthResponse loginResponse;
         {
-            Auth::AuthResponse loginResponse = Auth::LoginUser(testUsername, testPassword);
-            bool passed = !loginResponse.success() &&
+            loginResponse = Auth::LoginUser(testUsername, testPassword);
+            bool passed = loginResponse.result == Auth::AuthResult::TWO_FACTOR_REQUIRED &&
+                          !loginResponse.preAuthToken.empty() &&
                           loginResponse.message.find("TOTP_REQUIRED") != std::string::npos;
-            logTestResult("Login requires TOTP when 2FA enabled", passed);
+            logTestResult("Login requires TOTP and issues pre-auth token", passed);
             allPassed &= passed;
         }
 
-        // Test TOTP verification
+        // A code without the pre-auth token must be rejected
         {
             std::string currentCode = Crypto::GenerateTOTP(secret);
             Auth::AuthResponse verifyResponse =
-                Auth::VerifyTwoFactorCode(testUsername, currentCode);
+                Auth::VerifyTwoFactorCode(testUsername, currentCode, "");
+            bool passed = !verifyResponse.success() &&
+                          verifyResponse.result == Auth::AuthResult::TWO_FACTOR_REQUIRED;
+            logTestResult("Reject TOTP without pre-auth token", passed);
+            allPassed &= passed;
+        }
+
+        // Test TOTP verification with the token
+        {
+            std::string currentCode = Crypto::GenerateTOTP(secret);
+            Auth::AuthResponse verifyResponse =
+                Auth::VerifyTwoFactorCode(testUsername, currentCode, loginResponse.preAuthToken);
             bool passed = verifyResponse.success();
             logTestResult("Verify TOTP code for login", passed);
             allPassed &= passed;
         }
 
-        // Test with invalid TOTP
+        // The token is single-use
         {
-            Auth::AuthResponse verifyResponse = Auth::VerifyTwoFactorCode(testUsername, "000000");
+            std::string currentCode = Crypto::GenerateTOTP(secret);
+            Auth::AuthResponse verifyResponse =
+                Auth::VerifyTwoFactorCode(testUsername, currentCode, loginResponse.preAuthToken);
+            bool passed = !verifyResponse.success();
+            logTestResult("Reject reused pre-auth token", passed);
+            allPassed &= passed;
+        }
+
+        // Test with invalid TOTP using a fresh token so the existing token is not
+        // consumed by a failed attempt.
+        {
+            Auth::AuthResponse freshLogin = Auth::LoginUser(testUsername, testPassword);
+            Auth::AuthResponse verifyResponse =
+                Auth::VerifyTwoFactorCode(testUsername, "000000", freshLogin.preAuthToken);
             bool passed = !verifyResponse.success();
             logTestResult("Reject invalid TOTP for login", passed);
             allPassed &= passed;
@@ -507,25 +534,67 @@ class TwoFactorAuthTests {
             Auth::InitiateTwoFactorSetup(testUsername, testPassword);
         std::vector<uint8_t> secret = Crypto::Base32Decode(setupData.secretBase32);
         std::string validCode = Crypto::GenerateTOTP(secret);
-        Auth::ConfirmTwoFactorSetup(testUsername, validCode);
 
-        // Get backup codes
-        Auth::BackupCodesResult backupResult = Auth::GetBackupCodes(testUsername, testPassword);
+        std::vector<std::string> backupCodes;
+        Auth::AuthResponse confirmResponse =
+            Auth::ConfirmTwoFactorSetup(testUsername, validCode, &backupCodes);
 
         {
-            bool passed = backupResult.success && backupResult.codes.size() == 8;
-            logTestResult("Get 8 backup codes after enabling 2FA", passed);
+            bool passed = confirmResponse.success() && backupCodes.size() == 8;
+            for (const auto& backupCode : backupCodes) {
+                passed = passed && backupCode.size() == 32;
+            }
+            logTestResult("Confirm returns 8 backup codes with 128-bit entropy", passed);
             allPassed &= passed;
             if (!passed) {
-                std::cerr << "Backup codes error: " << backupResult.errorMessage << std::endl;
+                std::cerr << "Backup code generation error: " << confirmResponse.message
+                          << std::endl;
                 return allPassed;
             }
         }
 
-        // Test using a backup code
-        std::string backupCode = backupResult.codes[0];
+        // Verify only hashes are stored, not the plaintext codes
         {
-            Auth::AuthResponse response = Auth::UseBackupCode(testUsername, backupCode);
+            std::string storedCodes;
+            bool found = false;
+            auto& dbManager = Database::DatabaseManager::getInstance();
+            auto dbResult = dbManager.executeQuery(
+                "SELECT backup_codes FROM users WHERE username = ?", {testUsername},
+                [&](sqlite3* db) {
+                    sqlite3_stmt* stmt = nullptr;
+                    const char* tail = nullptr;
+                    if (sqlite3_prepare_v2(db, "SELECT backup_codes FROM users WHERE username = ?",
+                                           -1, &stmt, &tail) == SQLITE_OK) {
+                        sqlite3_bind_text(stmt, 1, testUsername.c_str(), -1, SQLITE_STATIC);
+                        if (sqlite3_step(stmt) == SQLITE_ROW) {
+                            found = true;
+                            const unsigned char* ptr = sqlite3_column_text(stmt, 0);
+                            storedCodes = ptr ? reinterpret_cast<const char*>(ptr) : "";
+                        }
+                        sqlite3_finalize(stmt);
+                    }
+                });
+
+            bool passed = dbResult.success && found && storedCodes.size() == 8 * 64 + 7 &&
+                          storedCodes.find(backupCodes[0]) == std::string::npos;
+            logTestResult("Backup codes are stored as hashes only", passed);
+            allPassed &= passed;
+        }
+
+        // A backup code must not work without the password
+        {
+            Auth::AuthResponse response =
+                Auth::UseBackupCode(testUsername, "WrongPassword!", backupCodes[0]);
+            bool passed = !response.success() && Auth::IsTwoFactorEnabled(testUsername);
+            logTestResult("Reject backup code with wrong password", passed);
+            allPassed &= passed;
+        }
+
+        // Test using a backup code with the correct password
+        std::string backupCode = backupCodes[0];
+        {
+            Auth::AuthResponse response =
+                Auth::UseBackupCode(testUsername, testPassword, backupCode);
             bool passed = response.success();
             if (!passed) {
                 std::cerr << "Backup code failed: " << response.message << std::endl;
@@ -543,7 +612,8 @@ class TwoFactorAuthTests {
 
         // Test using same backup code again (should fail)
         {
-            Auth::AuthResponse response = Auth::UseBackupCode(testUsername, backupCode);
+            Auth::AuthResponse response =
+                Auth::UseBackupCode(testUsername, testPassword, backupCode);
             bool passed = !response.success();
             logTestResult("Reject reused backup code", passed);
             allPassed &= passed;
@@ -552,8 +622,59 @@ class TwoFactorAuthTests {
         return allPassed;
     }
 
+    bool testRevealSeedRequiresTwoFactor() {
+        std::cout << "\n=== Test 8: Seed Reveal Requires 2FA ===" << std::endl;
+
+        bool allPassed = true;
+
+        std::string testUsername = "2fa_reveal_user";
+        std::string testPassword = "TestP@ssw0rd8!";
+        std::vector<std::string> mnemonic;
+
+        auto registerResponse =
+            Auth::RegisterUserWithMnemonic(testUsername, testPassword, mnemonic);
+        if (!registerResponse.success()) {
+            std::cerr << "Registration failed: " << registerResponse.message << std::endl;
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+        Auth::TwoFactorSetupData setupData =
+            Auth::InitiateTwoFactorSetup(testUsername, testPassword);
+        std::vector<uint8_t> secret = Crypto::Base32Decode(setupData.secretBase32);
+        std::string validCode = Crypto::GenerateTOTP(secret);
+        Auth::ConfirmTwoFactorSetup(testUsername, validCode);
+
+        std::string seedHex;
+        std::optional<std::string> revealedMnemonic;
+
+        // Password alone must not reveal the seed
+        {
+            auto response = Auth::RevealSeed(testUsername, testPassword, seedHex, revealedMnemonic);
+            bool passed =
+                response.result == Auth::AuthResult::TWO_FACTOR_REQUIRED && seedHex.empty();
+            logTestResult("Reject seed reveal with password only when 2FA enabled", passed);
+            allPassed &= passed;
+        }
+
+        // Password + current TOTP must reveal the seed
+        {
+            std::string currentCode = Crypto::GenerateTOTP(secret);
+            auto response = Auth::RevealSeed(testUsername, testPassword, seedHex, revealedMnemonic,
+                                             currentCode);
+            bool passed = response.success() && seedHex.size() == 128;
+            if (!passed) {
+                std::cerr << "Seed reveal failed: " << response.message << std::endl;
+            }
+            logTestResult("Reveal seed with password and TOTP", passed);
+            allPassed &= passed;
+        }
+
+        return allPassed;
+    }
+
     bool testLoginWithoutTwoFactor() {
-        std::cout << "\n=== Test 8: Login Without 2FA ===" << std::endl;
+        std::cout << "\n=== Test 9: Login Without 2FA ===" << std::endl;
 
         bool allPassed = true;
 
@@ -593,6 +714,7 @@ class TwoFactorAuthTests {
         allPassed &= testLoginWithTwoFactor();
         allPassed &= testDisableTwoFactor();
         allPassed &= testBackupCodes();
+        allPassed &= testRevealSeedRequiresTwoFactor();
         allPassed &= testLoginWithoutTwoFactor();
 
         return allPassed;

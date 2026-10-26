@@ -351,6 +351,152 @@ std::map<std::string, RateLimitEntry>& GetRateLimits() {
     static auto* rateLimits = new std::map<std::string, RateLimitEntry>();
     return *rateLimits;
 }
+
+std::mutex& GetRateLimitMutex() {
+    static auto* mutex = new std::mutex();
+    return *mutex;
+}
+}  // namespace
+
+// Short-lived proof that the password step succeeded. TOTP verification must present
+// this token so that a valid TOTP code alone can never complete a login.
+struct PreAuthTokenEntry {
+    std::string username;
+    std::chrono::steady_clock::time_point expiresAt;
+    bool inUse = false;
+};
+
+namespace {
+std::mutex& GetPreAuthMutex() {
+    static auto* mutex = new std::mutex();
+    return *mutex;
+}
+
+std::map<std::string, PreAuthTokenEntry>& GetPreAuthTokens() {
+    static auto* tokens = new std::map<std::string, PreAuthTokenEntry>();
+    return *tokens;
+}
+
+constexpr auto PRE_AUTH_TOKEN_TTL = std::chrono::minutes(5);
+
+std::string CreatePreAuthToken(const std::string& username) {
+    if (username.empty()) {
+        return {};
+    }
+
+    std::string token = Crypto::GenerateSecureRandomString(32);
+    if (token.empty()) {
+        return {};
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lock(GetPreAuthMutex());
+    auto& tokens = GetPreAuthTokens();
+
+    for (auto it = tokens.begin(); it != tokens.end();) {
+        if (it->second.expiresAt <= now || it->second.username == username) {
+            it = tokens.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    tokens[token] = PreAuthTokenEntry{username, now + PRE_AUTH_TOKEN_TTL, false};
+    return token;
+}
+
+bool AcquirePreAuthToken(const std::string& token, const std::string& username) {
+    if (token.empty() || username.empty()) {
+        return false;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lock(GetPreAuthMutex());
+    auto& tokens = GetPreAuthTokens();
+    auto it = tokens.find(token);
+    if (it == tokens.end()) {
+        return false;
+    }
+    if (it->second.expiresAt <= now) {
+        tokens.erase(it);
+        return false;
+    }
+    if (it->second.username != username || it->second.inUse) {
+        return false;
+    }
+
+    it->second.inUse = true;
+    return true;
+}
+
+void ReleasePreAuthToken(const std::string& token, bool consume) {
+    std::lock_guard<std::mutex> lock(GetPreAuthMutex());
+    auto& tokens = GetPreAuthTokens();
+    auto it = tokens.find(token);
+    if (it == tokens.end()) {
+        return;
+    }
+    if (consume) {
+        tokens.erase(it);
+    } else {
+        it->second.inUse = false;
+    }
+}
+
+void InvalidatePreAuthTokensForUser(const std::string& username) {
+    std::lock_guard<std::mutex> lock(GetPreAuthMutex());
+    auto& tokens = GetPreAuthTokens();
+    for (auto it = tokens.begin(); it != tokens.end();) {
+        if (it->second.username == username) {
+            it = tokens.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void ClearAllPreAuthTokens() {
+    std::lock_guard<std::mutex> lock(GetPreAuthMutex());
+    GetPreAuthTokens().clear();
+}
+
+std::string Sha256Hex(const std::string& value) {
+    std::array<uint8_t, 32> digest{};
+    if (!Crypto::SHA256(reinterpret_cast<const uint8_t*>(value.data()), value.size(), digest)) {
+        return {};
+    }
+
+    std::ostringstream oss;
+    oss << std::hex << std::setfill('0');
+    for (uint8_t byte : digest) {
+        oss << std::setw(2) << static_cast<int>(byte);
+    }
+    return oss.str();
+}
+
+bool ConstantTimeEqualsString(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
+    }
+    return diff == 0;
+}
+
+std::string NormalizeBackupCode(const std::string& code) {
+    std::string normalized;
+    normalized.reserve(code.size());
+    for (char c : code) {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        if (c == '-' || std::isspace(uc)) {
+            continue;
+        }
+        normalized.push_back(static_cast<char>(std::tolower(uc)));
+    }
+    return normalized;
+}
 }  // namespace
 
 namespace fs = std::filesystem;
@@ -567,10 +713,29 @@ static std::string BytesToHex(const std::vector<uint8_t>& bytes) {
 // Helper: Convert hex string to bytes
 static std::vector<uint8_t> HexToBytes(const std::string& hex) {
     std::vector<uint8_t> result;
+    if (hex.size() % 2 != 0) {
+        return result;
+    }
+
+    auto hex_value = [](char c) -> int {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+        return -1;
+    };
+
     result.reserve(hex.size() / 2);
-    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
-        int high = hex[i] >= 'a' ? (hex[i] - 'a' + 10) : (hex[i] - '0');
-        int low = hex[i + 1] >= 'a' ? (hex[i + 1] - 'a' + 10) : (hex[i + 1] - '0');
+    for (size_t i = 0; i < hex.size(); i += 2) {
+        const int high = hex_value(hex[i]);
+        const int low = hex_value(hex[i + 1]);
+        if (high < 0 || low < 0) {
+            Crypto::SecureClear(result.data(), result.size());
+            result.clear();
+            return result;
+        }
         result.push_back(static_cast<uint8_t>((high << 4) | low));
     }
     return result;
@@ -587,16 +752,20 @@ static bool StoreUserSeedDPAPI(const std::string& username, const std::array<uin
 
     std::vector<uint8_t> plaintext(seed.begin(), seed.end());
     std::vector<uint8_t> ciphertext;
-    if (!Crypto::DPAPI_Protect(plaintext, entropy, ciphertext))
+    if (!Crypto::DPAPI_Protect(plaintext, entropy, ciphertext)) {
+        Crypto::SecureClear(plaintext.data(), plaintext.size());
         return false;
+    }
 
     std::ofstream file(VaultPathForUser(username), std::ios::binary | std::ios::trunc);
-    if (!file.is_open())
+    if (!file.is_open()) {
+        Crypto::SecureClear(plaintext.data(), plaintext.size());
         return false;
+    }
     file.write(reinterpret_cast<const char*>(ciphertext.data()),
                static_cast<std::streamsize>(ciphertext.size()));
     file.close();
-    std::fill(plaintext.begin(), plaintext.end(), uint8_t(0));
+    Crypto::SecureClear(plaintext.data(), plaintext.size());
     return true;
 #else
     // Linux: Store encrypted seed in SQLCipher database using separate table
@@ -616,6 +785,8 @@ static bool StoreUserSeedDPAPI(const std::string& username, const std::array<uin
     sqlite3_stmt* stmt = nullptr;
     int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr);
     if (rc != SQLITE_OK) {
+        Crypto::SecureClear(seedVec.data(), seedVec.size());
+        Crypto::SecureClear(seedHex.data(), seedHex.size());
         return false;
     }
     sqlite3_bind_text(stmt, 1, username.c_str(), -1, SQLITE_STATIC);
@@ -623,6 +794,8 @@ static bool StoreUserSeedDPAPI(const std::string& username, const std::array<uin
     rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
 
+    Crypto::SecureClear(seedVec.data(), seedVec.size());
+    Crypto::SecureClear(seedHex.data(), seedHex.size());
     return (rc == SQLITE_DONE);
 #endif
 }
@@ -642,12 +815,16 @@ static bool RetrieveUserSeedDPAPI(const std::string& username, std::array<uint8_
 
     const std::string entropy = std::string(DPAPI_ENTROPY_PREFIX) + username;
     std::vector<uint8_t> plaintext;
-    if (!Crypto::DPAPI_Unprotect(ciphertext, entropy, plaintext))
+    if (!Crypto::DPAPI_Unprotect(ciphertext, entropy, plaintext)) {
+        Crypto::SecureClear(plaintext.data(), plaintext.size());
         return false;
-    if (plaintext.size() != 64)
+    }
+    if (plaintext.size() != 64) {
+        Crypto::SecureClear(plaintext.data(), plaintext.size());
         return false;
+    }
     std::copy_n(plaintext.begin(), 64, outSeed.begin());
-    std::fill(plaintext.begin(), plaintext.end(), uint8_t(0));
+    Crypto::SecureClear(plaintext.data(), plaintext.size());
     return true;
 #else
     // Linux: Retrieve encrypted seed from SQLCipher database using separate table
@@ -669,18 +846,26 @@ static bool RetrieveUserSeedDPAPI(const std::string& username, std::array<uint8_
     rc = sqlite3_step(stmt);
 
     if (rc == SQLITE_ROW) {
-        const char* seedHex = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+        const unsigned char* seedText = sqlite3_column_text(stmt, 0);
+        const int seedBytes = sqlite3_column_bytes(stmt, 0);
+        std::string seedHex;
+        if (seedText && seedBytes > 0) {
+            seedHex.assign(reinterpret_cast<const char*>(seedText), static_cast<size_t>(seedBytes));
+        }
         sqlite3_finalize(stmt);
 
-        if (!seedHex || strlen(seedHex) == 0) {
+        if (seedHex.empty()) {
             return false;
         }
 
         std::vector<uint8_t> seedVec = HexToBytes(seedHex);
+        Crypto::SecureClear(seedHex.data(), seedHex.size());
         if (seedVec.size() != 64) {
+            Crypto::SecureClear(seedVec.data(), seedVec.size());
             return false;
         }
         std::copy_n(seedVec.begin(), 64, outSeed.begin());
+        Crypto::SecureClear(seedVec.data(), seedVec.size());
 
         // Delete the seed from temporary storage only during explicit RevealSeed call
         // (not during registration when seed is retrieved for wallet derivation)
@@ -709,10 +894,13 @@ namespace Auth {
 
 bool IsRateLimited(const std::string& identifier);
 void ClearRateLimit(const std::string& identifier);
-static void RecordFailedAttempt(const std::string& identifier);
+static int RecordFailedAttempt(const std::string& identifier);
+static AuthResponse VerifyTwoFactorCodeInternal(const std::string& username,
+                                                const std::string& totpCode);
 
 AuthResponse RevealSeed(const std::string& username, const std::string& password,
-                        std::string& outSeedHex, std::optional<std::string>& outMnemonic) {
+                        std::string& outSeedHex, std::optional<std::string>& outMnemonic,
+                        const std::string& totpCode) {
     if (IsRateLimited(username)) {
         return {AuthResult::RATE_LIMITED,
                 "Too many failed attempts. Please wait 10 minutes before trying again."};
@@ -739,6 +927,23 @@ AuthResponse RevealSeed(const std::string& username, const std::string& password
     } catch (const std::exception&) {
         return {AuthResult::SYSTEM_ERROR,
                 "Database error during authentication. Please try again."};
+    }
+
+    // A password alone must not reveal the seed when 2FA is enabled.
+    const TwoFactorStatus twoFactorStatus = GetTwoFactorStatus(username);
+    if (twoFactorStatus == TwoFactorStatus::ERROR_STATUS) {
+        return {AuthResult::SYSTEM_ERROR,
+                "Unable to verify two-factor authentication status. Please try again."};
+    }
+    if (twoFactorStatus == TwoFactorStatus::ENABLED) {
+        if (totpCode.empty()) {
+            return {AuthResult::TWO_FACTOR_REQUIRED,
+                    "Enter your authenticator code to reveal your seed."};
+        }
+        AuthResponse totpResult = VerifyTwoFactorCodeInternal(username, totpCode);
+        if (!totpResult.success()) {
+            return totpResult;
+        }
     }
 
     // Decrypt seed from DPAPI storage
@@ -1044,6 +1249,7 @@ static bool LoadRateLimitFromDB(const std::string& identifier, RateLimitEntry& e
             "SELECT attempt_count, last_attempt_at, lockout_until FROM rate_limits WHERE "
             "identifier = ?";
         int attemptCount = 0;
+        std::string lastAttemptStr;
         std::string lockoutUntilStr;
         bool found = false;
 
@@ -1054,7 +1260,9 @@ static bool LoadRateLimitFromDB(const std::string& identifier, RateLimitEntry& e
                 if (sqlite3_step(stmt) == SQLITE_ROW) {
                     found = true;
                     attemptCount = sqlite3_column_int(stmt, 0);
+                    const unsigned char* lastPtr = sqlite3_column_text(stmt, 1);
                     const unsigned char* lockPtr = sqlite3_column_text(stmt, 2);
+                    lastAttemptStr = lastPtr ? reinterpret_cast<const char*>(lastPtr) : "";
                     lockoutUntilStr = lockPtr ? reinterpret_cast<const char*>(lockPtr) : "";
                 }
                 sqlite3_finalize(stmt);
@@ -1064,27 +1272,44 @@ static bool LoadRateLimitFromDB(const std::string& identifier, RateLimitEntry& e
         if (!found)
             return false;
 
-        entry.attemptCount = attemptCount;
-        entry.lastAttempt = std::chrono::steady_clock::now();
-
-        if (!lockoutUntilStr.empty()) {
-            // Parse ISO8601 timestamp and convert to steady_clock
-            struct tm lockTm = {};
-            std::istringstream iss(lockoutUntilStr);
-            iss >> std::get_time(&lockTm, "%Y-%m-%dT%H:%M:%SZ");
-            if (!iss.fail()) {
+        auto parseUtc =
+            [](const std::string& value) -> std::optional<std::chrono::system_clock::time_point> {
+            if (value.empty()) {
+                return std::nullopt;
+            }
+            struct tm parsed = {};
+            std::istringstream iss(value);
+            iss >> std::get_time(&parsed, "%Y-%m-%dT%H:%M:%SZ");
+            if (iss.fail()) {
+                return std::nullopt;
+            }
 #ifdef _WIN32
-                auto lockTimePoint = std::chrono::system_clock::from_time_t(_mkgmtime(&lockTm));
+            return std::chrono::system_clock::from_time_t(_mkgmtime(&parsed));
 #else
-                auto lockTimePoint = std::chrono::system_clock::from_time_t(timegm(&lockTm));
+            return std::chrono::system_clock::from_time_t(timegm(&parsed));
 #endif
-                auto remainingDuration = lockTimePoint - std::chrono::system_clock::now();
-                if (remainingDuration.count() > 0) {
-                    entry.lockoutUntil =
-                        std::chrono::steady_clock::now() +
-                        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                            remainingDuration);
-                }
+        };
+
+        const auto nowSteady = std::chrono::steady_clock::now();
+        const auto nowSystem = std::chrono::system_clock::now();
+        entry.attemptCount = attemptCount;
+        entry.lastAttempt = nowSteady;
+
+        if (auto lastAttempt = parseUtc(lastAttemptStr)) {
+            const auto elapsed = nowSystem - *lastAttempt;
+            if (elapsed.count() > 0) {
+                entry.lastAttempt =
+                    nowSteady -
+                    std::chrono::duration_cast<std::chrono::steady_clock::duration>(elapsed);
+            }
+        }
+
+        if (auto lockoutUntil = parseUtc(lockoutUntilStr)) {
+            const auto remaining = *lockoutUntil - nowSystem;
+            if (remaining.count() > 0) {
+                entry.lockoutUntil =
+                    nowSteady +
+                    std::chrono::duration_cast<std::chrono::steady_clock::duration>(remaining);
             }
         }
         return true;
@@ -1094,6 +1319,13 @@ static bool LoadRateLimitFromDB(const std::string& identifier, RateLimitEntry& e
 }
 
 bool IsRateLimited(const std::string& identifier) {
+    // Persisted lockouts can only be loaded after the database is available. Auth entry
+    // points check rate limits before touching the database, so initialize it here.
+    if (!g_databaseInitialized) {
+        InitializeDatabase();
+    }
+
+    std::lock_guard<std::mutex> lock(GetRateLimitMutex());
     auto now = std::chrono::steady_clock::now();
     auto it = GetRateLimits().find(identifier);
 
@@ -1123,6 +1355,7 @@ bool IsRateLimited(const std::string& identifier) {
 }
 
 void ClearRateLimit(const std::string& identifier) {
+    std::lock_guard<std::mutex> lock(GetRateLimitMutex());
     GetRateLimits().erase(identifier);
     // Also clear from database
     if (g_databaseInitialized) {
@@ -1134,7 +1367,8 @@ void ClearRateLimit(const std::string& identifier) {
     }
 }
 
-static void RecordFailedAttempt(const std::string& identifier) {
+static int RecordFailedAttempt(const std::string& identifier) {
+    std::lock_guard<std::mutex> lock(GetRateLimitMutex());
     auto now = std::chrono::steady_clock::now();
     auto& entry = GetRateLimits()[identifier];
 
@@ -1153,6 +1387,7 @@ static void RecordFailedAttempt(const std::string& identifier) {
 
     // Persist to database for cross-restart durability
     PersistRateLimit(identifier, entry);
+    return entry.attemptCount;
 }
 
 // === Helper: Derive wallet credentials from BIP39 seed ===
@@ -1661,13 +1896,24 @@ AuthResponse LoginUser(const std::string& username, const std::string& password)
             auto authResult = GetUserRepo()->authenticateUser(username, password);
 
             if (authResult.success) {
-                // Check if TOTP 2FA is enabled
-                if (IsTwoFactorEnabled(username)) {
-                    // 2FA is enabled - return special response indicating TOTP is required
-                    // The UI should prompt for TOTP code and call VerifyTwoFactorCode
-                    return {AuthResult::INVALID_CREDENTIALS,
+                // Check if TOTP 2FA is enabled. Fail closed if the status is unknown.
+                const TwoFactorStatus twoFactorStatus = GetTwoFactorStatus(username);
+                if (twoFactorStatus == TwoFactorStatus::ERROR_STATUS) {
+                    return {AuthResult::SYSTEM_ERROR,
+                            "Unable to verify two-factor authentication status. Please try again."};
+                }
+                if (twoFactorStatus == TwoFactorStatus::ENABLED) {
+                    // 2FA is enabled - issue a short-lived token proving the password step
+                    // succeeded. TOTP verification requires this token.
+                    std::string preAuthToken = CreatePreAuthToken(username);
+                    if (preAuthToken.empty()) {
+                        return {AuthResult::SYSTEM_ERROR,
+                                "Unable to start two-factor verification. Please try again."};
+                    }
+                    return {AuthResult::TWO_FACTOR_REQUIRED,
                             "TOTP_REQUIRED: Two-factor authentication is enabled.\n"
-                            "Please enter the 6-digit code from your authenticator app."};
+                            "Please enter the 6-digit code from your authenticator app.",
+                            "", preAuthToken};
                 }
 
                 // Success - populate in-memory cache for frontend compatibility
@@ -1704,9 +1950,8 @@ AuthResponse LoginUser(const std::string& username, const std::string& password)
                 return {AuthResult::SUCCESS, "Login successful. Welcome to CriptoGualet!"};
             } else {
                 // Authentication failed via database
-                RecordFailedAttempt(username);
-                auto& entry = GetRateLimits()[username];
-                int remainingAttempts = MAX_LOGIN_ATTEMPTS - entry.attemptCount;
+                const int attemptCount = RecordFailedAttempt(username);
+                int remainingAttempts = MAX_LOGIN_ATTEMPTS - attemptCount;
                 if (remainingAttempts > 0) {
                     return {AuthResult::INVALID_CREDENTIALS, "Invalid credentials. " +
                                                                  std::to_string(remainingAttempts) +
@@ -1741,6 +1986,7 @@ bool InitializeAuthDatabase() {
 // Shutdown and reset database connection (for testing)
 bool ShutdownAuthDatabase() {
     try {
+        ClearAllPreAuthTokens();
         auto& dbManager = Database::DatabaseManager::getInstance();
         dbManager.close();
         g_databaseInitialized = false;
@@ -1758,9 +2004,9 @@ bool ShutdownAuthDatabase() {
 static constexpr int TOTP_ENABLED = 1;
 static constexpr int TOTP_DISABLED = 0;
 
-bool IsTwoFactorEnabled(const std::string& username) {
+TwoFactorStatus GetTwoFactorStatus(const std::string& username) {
     if (!InitializeDatabase() || !GetUserRepo()) {
-        return false;
+        return TwoFactorStatus::ERROR_STATUS;
     }
 
     try {
@@ -1783,10 +2029,18 @@ bool IsTwoFactorEnabled(const std::string& username) {
             }
         });
 
-        return result.success && found && enabled == TOTP_ENABLED;
+        if (!result.success || !found) {
+            return TwoFactorStatus::ERROR_STATUS;
+        }
+        return enabled == TOTP_ENABLED ? TwoFactorStatus::ENABLED : TwoFactorStatus::DISABLED;
     } catch (const std::exception&) {
-        return false;
+        return TwoFactorStatus::ERROR_STATUS;
     }
+}
+
+bool IsTwoFactorEnabled(const std::string& username) {
+    // Fail closed: an unreadable status is treated as enabled.
+    return GetTwoFactorStatus(username) != TwoFactorStatus::DISABLED;
 }
 
 TwoFactorSetupData InitiateTwoFactorSetup(const std::string& username,
@@ -1808,7 +2062,12 @@ TwoFactorSetupData InitiateTwoFactorSetup(const std::string& username,
         }
 
         // Check if 2FA is already enabled
-        if (IsTwoFactorEnabled(username)) {
+        const TwoFactorStatus status = GetTwoFactorStatus(username);
+        if (status == TwoFactorStatus::ERROR_STATUS) {
+            result.errorMessage = "Unable to determine two-factor authentication status.";
+            return result;
+        }
+        if (status == TwoFactorStatus::ENABLED) {
             result.errorMessage = "Two-factor authentication is already enabled.";
             return result;
         }
@@ -1848,7 +2107,8 @@ TwoFactorSetupData InitiateTwoFactorSetup(const std::string& username,
     }
 }
 
-AuthResponse ConfirmTwoFactorSetup(const std::string& username, const std::string& totpCode) {
+AuthResponse ConfirmTwoFactorSetup(const std::string& username, const std::string& totpCode,
+                                   std::vector<std::string>* outBackupCodes) {
     // SECURITY: Rate limit TOTP confirmation to prevent brute-force
     if (IsRateLimited("totp:" + username)) {
         return {AuthResult::RATE_LIMITED,
@@ -1857,6 +2117,14 @@ AuthResponse ConfirmTwoFactorSetup(const std::string& username, const std::strin
 
     if (!InitializeDatabase() || !GetUserRepo()) {
         return {AuthResult::SYSTEM_ERROR, "Database not initialized."};
+    }
+
+    const TwoFactorStatus status = GetTwoFactorStatus(username);
+    if (status == TwoFactorStatus::ERROR_STATUS) {
+        return {AuthResult::SYSTEM_ERROR, "Unable to determine two-factor authentication status."};
+    }
+    if (status == TwoFactorStatus::ENABLED) {
+        return {AuthResult::INVALID_CREDENTIALS, "Two-factor authentication is already enabled."};
     }
 
     try {
@@ -1904,11 +2172,11 @@ AuthResponse ConfirmTwoFactorSetup(const std::string& username, const std::strin
                 "Invalid verification code. Please check your authenticator app and try again."};
         }
 
-        // Generate backup codes (8 random 8-character codes)
+        // Generate 8 one-time backup codes with 128 bits of entropy each.
         std::vector<std::string> backupCodes;
         backupCodes.reserve(8);
         for (int i = 0; i < 8; i++) {
-            std::vector<uint8_t> randomBytes(4);
+            std::vector<uint8_t> randomBytes(16);
             if (!Crypto::RandBytes(randomBytes.data(), randomBytes.size())) {
                 return {AuthResult::SYSTEM_ERROR, "Failed to generate backup codes."};
             }
@@ -1923,12 +2191,17 @@ AuthResponse ConfirmTwoFactorSetup(const std::string& username, const std::strin
             return {AuthResult::SYSTEM_ERROR, "Failed to generate all backup codes."};
         }
 
-        // Join backup codes with commas for storage
+        // Store only hashes of the backup codes. Plaintext is returned once to the
+        // caller and is never retrievable from the database.
         std::ostringstream backupCodesStr;
         for (size_t i = 0; i < backupCodes.size(); i++) {
+            std::string hash = Sha256Hex(backupCodes[i]);
+            if (hash.empty()) {
+                return {AuthResult::SYSTEM_ERROR, "Failed to hash backup codes."};
+            }
             if (i > 0)
                 backupCodesStr << ",";
-            backupCodesStr << backupCodes[i];
+            backupCodesStr << hash;
         }
 
         // Enable 2FA: move pending secret to active, set enabled flag
@@ -1947,9 +2220,15 @@ AuthResponse ConfirmTwoFactorSetup(const std::string& username, const std::strin
             return {AuthResult::SYSTEM_ERROR, "Failed to enable 2FA."};
         }
 
+        ClearRateLimit("totp:" + username);
+        if (outBackupCodes) {
+            *outBackupCodes = backupCodes;
+        }
+
         return {AuthResult::SUCCESS,
                 "Two-factor authentication enabled successfully!\n\n"
-                "Please save your backup codes in a secure location."};
+                "Please save your backup codes in a secure location. "
+                "They will not be shown again."};
 
     } catch (const std::exception&) {
         // SECURITY: Do not expose internal error details to UI
@@ -1957,8 +2236,9 @@ AuthResponse ConfirmTwoFactorSetup(const std::string& username, const std::strin
     }
 }
 
-AuthResponse VerifyTwoFactorCode(const std::string& username, const std::string& totpCode) {
-    // SECURITY: Rate limit TOTP login verification
+static AuthResponse VerifyTwoFactorCodeInternal(const std::string& username,
+                                                const std::string& totpCode) {
+    // SECURITY: Rate limit TOTP verification
     if (IsRateLimited("totp:" + username)) {
         return {AuthResult::RATE_LIMITED,
                 "Too many verification attempts. Please wait 10 minutes before trying again."};
@@ -1975,7 +2255,6 @@ AuthResponse VerifyTwoFactorCode(const std::string& username, const std::string&
         std::string querySQL = "SELECT totp_secret, totp_enabled, id FROM users WHERE username = ?";
         std::string totpSecret;
         int enabled = 0;
-        int userId = 0;
         bool found = false;
 
         auto result = dbManager.executeQuery(querySQL, {username}, [&](sqlite3* db) {
@@ -1988,7 +2267,6 @@ AuthResponse VerifyTwoFactorCode(const std::string& username, const std::string&
                     const unsigned char* ptr = sqlite3_column_text(stmt, 0);
                     totpSecret = ptr ? reinterpret_cast<const char*>(ptr) : "";
                     enabled = sqlite3_column_int(stmt, 1);
-                    userId = sqlite3_column_int(stmt, 2);
                 }
                 sqlite3_finalize(stmt);
             }
@@ -2014,6 +2292,8 @@ AuthResponse VerifyTwoFactorCode(const std::string& username, const std::string&
             return {AuthResult::INVALID_CREDENTIALS, "Invalid verification code."};
         }
 
+        ClearRateLimit("totp:" + username);
+        ClearRateLimit(username);
         return {AuthResult::SUCCESS, "Verification successful."};
 
     } catch (const std::exception&) {
@@ -2022,21 +2302,40 @@ AuthResponse VerifyTwoFactorCode(const std::string& username, const std::string&
     }
 }
 
+AuthResponse VerifyTwoFactorCode(const std::string& username, const std::string& totpCode,
+                                 const std::string& preAuthToken) {
+    if (!AcquirePreAuthToken(preAuthToken, username)) {
+        return {AuthResult::TWO_FACTOR_REQUIRED,
+                "Your two-factor verification session has expired. Please sign in again."};
+    }
+
+    AuthResponse response = VerifyTwoFactorCodeInternal(username, totpCode);
+    ReleasePreAuthToken(preAuthToken, response.success());
+    return response;
+}
+
 AuthResponse DisableTwoFactor(const std::string& username, const std::string& password,
                               const std::string& totpCode) {
     if (!InitializeDatabase() || !GetUserRepo()) {
         return {AuthResult::SYSTEM_ERROR, "Database not initialized."};
     }
 
+    if (IsRateLimited("reauth:" + username)) {
+        return {AuthResult::RATE_LIMITED,
+                "Too many failed attempts. Please wait 10 minutes before trying again."};
+    }
+
     try {
         // Verify password
         auto authResult = GetUserRepo()->authenticateUser(username, password);
         if (!authResult.success) {
+            RecordFailedAttempt("reauth:" + username);
             return {AuthResult::INVALID_CREDENTIALS, "Invalid password."};
         }
 
-        // Verify TOTP code
-        auto totpResult = VerifyTwoFactorCode(username, totpCode);
+        // Verify TOTP code. This uses the internal helper because the public login
+        // verifier requires a fresh pre-auth token.
+        auto totpResult = VerifyTwoFactorCodeInternal(username, totpCode);
         if (!totpResult.success()) {
             return totpResult;
         }
@@ -2057,6 +2356,8 @@ AuthResponse DisableTwoFactor(const std::string& username, const std::string& pa
             return {AuthResult::SYSTEM_ERROR, "Failed to disable 2FA."};
         }
 
+        ClearRateLimit("reauth:" + username);
+        InvalidatePreAuthTokensForUser(username);
         return {AuthResult::SUCCESS, "Two-factor authentication has been disabled."};
 
     } catch (const std::exception&) {
@@ -2066,75 +2367,28 @@ AuthResponse DisableTwoFactor(const std::string& username, const std::string& pa
 }
 
 BackupCodesResult GetBackupCodes(const std::string& username, const std::string& password) {
+    (void)username;
+    (void)password;
+
     BackupCodesResult result;
     result.success = false;
-
-    if (!InitializeDatabase() || !GetUserRepo()) {
-        result.errorMessage = "Database not initialized.";
-        return result;
-    }
-
-    try {
-        // Verify password
-        auto authResult = GetUserRepo()->authenticateUser(username, password);
-        if (!authResult.success) {
-            result.errorMessage = "Invalid password.";
-            return result;
-        }
-
-        auto& dbManager = Database::DatabaseManager::getInstance();
-        std::string querySQL = "SELECT backup_codes FROM users WHERE username = ?";
-        std::string backupCodesStr;
-        bool found = false;
-
-        auto dbResult = dbManager.executeQuery(querySQL, {username}, [&](sqlite3* db) {
-            sqlite3_stmt* stmt = nullptr;
-            const char* tail = nullptr;
-            if (sqlite3_prepare_v2(db, querySQL.c_str(), -1, &stmt, &tail) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, username.c_str(), -1, SQLITE_STATIC);
-                if (sqlite3_step(stmt) == SQLITE_ROW) {
-                    found = true;
-                    const unsigned char* ptr = sqlite3_column_text(stmt, 0);
-                    backupCodesStr = ptr ? reinterpret_cast<const char*>(ptr) : "";
-                }
-                sqlite3_finalize(stmt);
-            }
-        });
-
-        if (!dbResult.success || !found) {
-            result.errorMessage = "User not found.";
-            return result;
-        }
-
-        if (backupCodesStr.empty()) {
-            result.errorMessage = "No backup codes available. 2FA may not be enabled.";
-            return result;
-        }
-
-        // Parse comma-separated backup codes
-        std::istringstream iss(backupCodesStr);
-        std::string code;
-        while (std::getline(iss, code, ',')) {
-            if (!code.empty()) {
-                result.codes.push_back(code);
-            }
-        }
-
-        result.success = true;
-        return result;
-
-    } catch (const std::exception&) {
-        // SECURITY: Do not expose internal error details to UI
-        result.errorMessage = "An unexpected error occurred while retrieving backup codes.";
-        return result;
-    }
+    result.errorMessage =
+        "Backup codes are shown only once when two-factor authentication is enabled. "
+        "Disable and re-enable 2FA to generate new backup codes.";
+    return result;
 }
 
-AuthResponse UseBackupCode(const std::string& username, const std::string& backupCode) {
+AuthResponse UseBackupCode(const std::string& username, const std::string& password,
+                           const std::string& backupCode) {
     // SECURITY: Rate limit backup code attempts
     if (IsRateLimited("backup:" + username)) {
         return {AuthResult::RATE_LIMITED,
                 "Too many backup code attempts. Please wait 10 minutes before trying again."};
+    }
+
+    if (username.empty() || password.empty() || backupCode.empty()) {
+        RecordFailedAttempt("backup:" + username);
+        return {AuthResult::INVALID_CREDENTIALS, "Please enter your password and a backup code."};
     }
 
     if (!InitializeDatabase() || !GetUserRepo()) {
@@ -2142,9 +2396,16 @@ AuthResponse UseBackupCode(const std::string& username, const std::string& backu
     }
 
     try {
+        // A backup code is an alternative second factor, not an alternative password.
+        auto authResult = GetUserRepo()->authenticateUser(username, password);
+        if (!authResult.success) {
+            RecordFailedAttempt("backup:" + username);
+            return {AuthResult::INVALID_CREDENTIALS, "Invalid username or password."};
+        }
+
         auto& dbManager = Database::DatabaseManager::getInstance();
 
-        // Get backup codes
+        // Get backup code hashes
         std::string querySQL = "SELECT backup_codes FROM users WHERE username = ?";
         std::string backupCodesStr;
         bool found = false;
@@ -2171,19 +2432,34 @@ AuthResponse UseBackupCode(const std::string& username, const std::string& backu
             return {AuthResult::INVALID_CREDENTIALS, "No backup codes available."};
         }
 
-        // Check if backup code exists and remove it
-        std::vector<std::string> codes;
+        const std::string normalizedCode = NormalizeBackupCode(backupCode);
+        const std::string codeHash = Sha256Hex(normalizedCode);
+        if (normalizedCode.empty() || codeHash.empty()) {
+            RecordFailedAttempt("backup:" + username);
+            return {AuthResult::INVALID_CREDENTIALS, "Invalid backup code."};
+        }
+
         std::istringstream iss(backupCodesStr);
         std::string backupCodeItem;
         bool codeFound = false;
 
         while (std::getline(iss, backupCodeItem, ',')) {
-            if (!backupCodeItem.empty()) {
-                if (backupCodeItem == backupCode) {
+            if (backupCodeItem.empty()) {
+                continue;
+            }
+
+            if (backupCodeItem.size() == 64) {
+                // Current format: SHA-256 hash of the 32-character code.
+                if (ConstantTimeEqualsString(backupCodeItem, codeHash)) {
                     codeFound = true;
-                    // Don't add this code back (it's been used)
-                } else {
-                    codes.push_back(backupCodeItem);
+                    break;
+                }
+            } else {
+                // Legacy format: plaintext 8-character code. Compare in constant time
+                // and migrate the account by disabling 2FA on success.
+                if (ConstantTimeEqualsString(NormalizeBackupCode(backupCodeItem), normalizedCode)) {
+                    codeFound = true;
+                    break;
                 }
             }
         }
@@ -2193,30 +2469,27 @@ AuthResponse UseBackupCode(const std::string& username, const std::string& backu
             return {AuthResult::INVALID_CREDENTIALS, "Invalid backup code."};
         }
 
-        // Disable 2FA and update remaining backup codes
-        std::ostringstream newCodesStr;
-        for (size_t i = 0; i < codes.size(); i++) {
-            if (i > 0)
-                newCodesStr << ",";
-            newCodesStr << codes[i];
-        }
-
+        // Disable 2FA and invalidate all remaining recovery material.
         std::string updateSQL =
             "UPDATE users SET "
             "totp_enabled = ?, "
             "totp_secret = NULL, "
-            "backup_codes = ? "
+            "totp_secret_pending = NULL, "
+            "backup_codes = NULL "
             "WHERE username = ?";
 
-        auto updateResult = dbManager.executeQuery(
-            updateSQL, {std::to_string(TOTP_DISABLED), newCodesStr.str(), username});
+        auto updateResult =
+            dbManager.executeQuery(updateSQL, {std::to_string(TOTP_DISABLED), username});
 
         if (!updateResult.success) {
             return {AuthResult::SYSTEM_ERROR, "Failed to disable 2FA."};
         }
 
+        ClearRateLimit("backup:" + username);
+        ClearRateLimit("reauth:" + username);
+        InvalidatePreAuthTokensForUser(username);
         return {AuthResult::SUCCESS,
-                "Two-factor authentication has been disabled using backup code.\n"
+                "Two-factor authentication has been disabled using a backup code.\n"
                 "Please set up 2FA again for enhanced security."};
 
     } catch (const std::exception&) {

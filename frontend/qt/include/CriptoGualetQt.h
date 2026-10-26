@@ -90,6 +90,7 @@ class CriptoGualetQt : public QMainWindow {
     QtSidebar* m_sidebar;
     QtThemeManager* m_themeManager;
     LoadingOverlay* m_loadingOverlay;
+    QString m_currentSessionId;
     std::unique_ptr<WalletAPI::SimpleWallet> m_wallet;
     std::unique_ptr<WalletAPI::EthereumWallet> m_ethereumWallet;  // PHASE 1 FIX
     std::unique_ptr<WalletAPI::LitecoinWallet> m_litecoinWallet;  // PHASE 2 FIX

@@ -51,7 +51,10 @@ AuthResponse AuthManager::LoginUser(const std::string& username, const std::stri
                 auto userResult = userRepo.getUserByUsername(username);
                 if (userResult.success) {
                     int userId = userResult.data.id;
-                    std::string sessionId = sessionManager_.createSession(userId, username);
+                    const bool fullyAuthenticated =
+                        Auth::GetTwoFactorStatus(username) == Auth::TwoFactorStatus::DISABLED;
+                    std::string sessionId =
+                        sessionManager_.createSession(userId, username, fullyAuthenticated);
 
                     // SECURITY: Do not include session ID in user-visible message
                     AuthResponse response = {AuthResult::SUCCESS,
@@ -74,8 +77,9 @@ AuthResponse AuthManager::LoginUser(const std::string& username, const std::stri
 
 AuthResponse AuthManager::RevealSeed(const std::string& username, const std::string& password,
                                      std::string& outSeedHex,
-                                     std::optional<std::string>& outMnemonic) {
-    return Auth::RevealSeed(username, password, outSeedHex, outMnemonic);
+                                     std::optional<std::string>& outMnemonic,
+                                     const std::string& totpCode) {
+    return Auth::RevealSeed(username, password, outSeedHex, outMnemonic, totpCode);
 }
 
 AuthResponse AuthManager::RestoreFromSeed(const std::string& username,
@@ -86,8 +90,9 @@ AuthResponse AuthManager::RestoreFromSeed(const std::string& username,
 }
 
 AuthResponse AuthManager::VerifyTwoFactorCode(const std::string& username,
-                                              const std::string& totpCode) {
-    auto authResponse = Auth::VerifyTwoFactorCode(username, totpCode);
+                                              const std::string& totpCode,
+                                              const std::string& preAuthToken) {
+    auto authResponse = Auth::VerifyTwoFactorCode(username, totpCode, preAuthToken);
 
     if (authResponse.success()) {
         if (InitializeAuthDatabase()) {
@@ -98,7 +103,7 @@ AuthResponse AuthManager::VerifyTwoFactorCode(const std::string& username,
                 auto userResult = userRepo.getUserByUsername(username);
                 if (userResult.success) {
                     int userId = userResult.data.id;
-                    std::string sessionId = sessionManager_.createSession(userId, username);
+                    std::string sessionId = sessionManager_.createSession(userId, username, true);
 
                     AuthResponse response = {AuthResult::SUCCESS, "Verification successful."};
                     response.sessionId = sessionId;

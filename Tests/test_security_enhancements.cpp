@@ -11,6 +11,8 @@
 
 // === Audit Helper Functions ===
 
+int g_audit_failures = 0;
+
 void print_audit_header(const std::string& title) {
     std::cout << "\n============================================================" << std::endl;
     std::cout << " AUDIT: " << title << std::endl;
@@ -26,8 +28,7 @@ void audit_check(bool condition, const std::string& description, const std::stri
         if (!details.empty()) {
             std::cout << "    >> FAILURE DETAILS: " << details << std::endl;
         }
-        // Don't abort immediately, let audit continue if possible
-        // But in a real CI this should exit with error code
+        ++g_audit_failures;
     }
 }
 
@@ -91,6 +92,26 @@ void audit_cryptographic_primitives() {
             "4eaea3f4e4be9d914eeb61f1702e696c203a126854";
         audit_check(to_hex(out) == expected, "HMAC-SHA512 correctness (RFC 4231)");
     }
+
+    // 4. HMAC-SHA256 Test (RFC 4231 Test Case 2)
+    {
+        std::vector<uint8_t> key = {'J', 'e', 'f', 'e'};
+        std::string data = "what do ya want for nothing?";
+        std::vector<uint8_t> out;
+        Crypto::HMAC_SHA256(key, reinterpret_cast<const uint8_t*>(data.data()), data.size(), out);
+
+        std::string expected = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+        audit_check(to_hex(out) == expected, "HMAC-SHA256 correctness (RFC 4231)");
+    }
+
+    // 5. RNG and Base64 input validation
+    {
+        audit_check(!Crypto::RandBytes(nullptr, 1), "RNG rejects null output buffer");
+        audit_check(Crypto::RandBytes(nullptr, 0), "RNG accepts zero-length request");
+
+        std::string invalid_b64 = "abc";
+        audit_check(Crypto::B64Decode(invalid_b64).empty(), "Base64 rejects invalid length");
+    }
 }
 
 void audit_memory_security() {
@@ -127,6 +148,21 @@ void audit_encryption_standards() {
         std::vector<uint8_t> decrypted;
         bool decrypt_ok = Crypto::AES_GCM_Decrypt(key, ciphertext, aad, iv, tag, decrypted);
         audit_check(decrypt_ok && decrypted == plaintext, "AES-GCM-256 Decryption Integrity");
+
+        std::vector<uint8_t> tampered = ciphertext;
+        tampered[0] ^= 0x01;
+        decrypted.clear();
+        audit_check(!Crypto::AES_GCM_Decrypt(key, tampered, aad, iv, tag, decrypted),
+                    "AES-GCM rejects tampered ciphertext");
+
+        std::vector<uint8_t> empty_plaintext;
+        std::vector<uint8_t> empty_ciphertext, empty_iv, empty_tag, empty_decrypted;
+        bool empty_ok = Crypto::AES_GCM_Encrypt(key, empty_plaintext, aad, empty_ciphertext,
+                                                empty_iv, empty_tag) &&
+                        Crypto::AES_GCM_Decrypt(key, empty_ciphertext, aad, empty_iv, empty_tag,
+                                                empty_decrypted) &&
+                        empty_decrypted.empty();
+        audit_check(empty_ok, "AES-GCM supports empty plaintext");
     }
 
     // 2. Database Encryption Helpers
@@ -148,7 +184,21 @@ void audit_key_derivation() {
     std::vector<uint8_t> salt(16);
     Crypto::GenerateSecureSalt(salt, 16);
 
-    // 1. Wallet Key Derivation
+    // 1. PBKDF2-HMAC-SHA256 Test Vector (RFC 7914)
+    {
+        const std::string test_password = "passwd";
+        const std::string test_salt = "salt";
+        std::vector<uint8_t> derived;
+        bool ok = Crypto::PBKDF2_HMAC_SHA256(test_password,
+                                             reinterpret_cast<const uint8_t*>(test_salt.data()),
+                                             test_salt.size(), 1, derived, 64);
+        std::string expected =
+            "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
+            "49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783";
+        audit_check(ok && to_hex(derived) == expected, "PBKDF2-HMAC-SHA256 correctness (RFC 7914)");
+    }
+
+    // 2. Wallet Key Derivation
     {
         std::vector<uint8_t> key;
         // Check default iterations implicitly by checking performance or just API success
@@ -217,6 +267,109 @@ void audit_bip39_standards() {
     }
 }
 
+void audit_base_encodings_and_paths() {
+    print_audit_header("Base Encodings, Addresses & BIP32 Path Validation");
+
+    {
+        const std::vector<uint8_t> data = {0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03};
+        std::string encoded = Crypto::Base32Encode(data);
+        audit_check(!encoded.empty() && Crypto::Base32Decode(encoded) == data, "Base32 roundtrip");
+    }
+    {
+        const std::vector<uint8_t> hello = {'H', 'e', 'l', 'l', 'o'};
+        audit_check(Crypto::Base32Decode("JBSWY3DP") == hello, "Base32 known vector");
+        audit_check(Crypto::Base32Decode("JBSWY3DP!").empty(), "Base32 rejects invalid characters");
+        audit_check(Crypto::Base32Decode("JBSWY3DP=").empty(), "Base32 rejects invalid padding");
+        audit_check(Crypto::Base32Decode("A").empty(), "Base32 rejects invalid length");
+    }
+    {
+        const std::vector<uint8_t> value = {58};
+        const std::string encoded = Crypto::EncodeBase58(value);
+        audit_check(encoded == "21" && Crypto::DecodeBase58(encoded) == value,
+                    "Base58 preserves significant zero digits");
+
+        bool all_bytes_roundtrip = true;
+        for (int byte = 0; byte <= 255; ++byte) {
+            const std::vector<uint8_t> input = {static_cast<uint8_t>(byte)};
+            all_bytes_roundtrip &= Crypto::DecodeBase58(Crypto::EncodeBase58(input)) == input;
+        }
+        audit_check(all_bytes_roundtrip, "Base58 roundtrips every single-byte value");
+    }
+    {
+        const std::vector<uint8_t> payload = {0x00, 0x01, 0x02, 0x03, 0x04};
+        std::string encoded = Crypto::EncodeBase58Check(payload);
+        std::vector<uint8_t> decoded;
+        audit_check(
+            !encoded.empty() && Crypto::DecodeBase58Check(encoded, decoded) && decoded == payload,
+            "Base58Check roundtrip");
+        audit_check(!Crypto::DecodeBase58Check(encoded + "1", decoded),
+                    "Base58Check rejects bad checksum");
+    }
+    {
+        const std::string btc = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+        const std::string btc_bad = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb";
+        const std::string segwit = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+        const std::string segwit_bad = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5";
+
+        audit_check(Crypto::IsValidAddressFormat(btc, Crypto::ChainType::BITCOIN),
+                    "Bitcoin validates Base58Check address");
+        audit_check(!Crypto::IsValidAddressFormat(btc_bad, Crypto::ChainType::BITCOIN),
+                    "Bitcoin rejects bad Base58Check checksum");
+        audit_check(Crypto::IsValidAddressFormat(segwit, Crypto::ChainType::BITCOIN_SEGWIT),
+                    "Bitcoin validates Bech32 address");
+        audit_check(!Crypto::IsValidAddressFormat(segwit_bad, Crypto::ChainType::BITCOIN_SEGWIT),
+                    "Bitcoin rejects bad Bech32 checksum");
+        audit_check(!Crypto::IsValidAddressFormat(btc + " ", Crypto::ChainType::BITCOIN),
+                    "Bitcoin rejects whitespace in address");
+    }
+    {
+        std::array<uint8_t, 64> seed{};
+        seed.fill(0x42);
+        Crypto::BIP32ExtendedKey master;
+        Crypto::BIP32ExtendedKey derived;
+        audit_check(Crypto::BIP32_MasterKeyFromSeed(seed, master), "BIP32 master key creation");
+        audit_check(Crypto::BIP32_DerivePath(master, "m", derived), "BIP32 path 'm'");
+        audit_check(!Crypto::BIP32_DerivePath(master, "mfoo", derived),
+                    "BIP32 rejects malformed path");
+        audit_check(!Crypto::BIP32_DerivePath(master, "m//0", derived),
+                    "BIP32 rejects empty path segment");
+        audit_check(!Crypto::BIP32_DerivePath(master, "m/2147483648", derived),
+                    "BIP32 rejects overflowing path index");
+    }
+}
+
+void audit_seed_storage() {
+    print_audit_header("Encrypted Seed Storage");
+
+    const std::vector<std::string> mnemonic = {"abandon", "abandon", "abandon", "abandon",
+                                               "abandon", "abandon", "abandon", "abandon",
+                                               "abandon", "abandon", "abandon", "about"};
+    const std::string password = "CorrectHorseBatteryStaple9!";
+
+    Crypto::EncryptedSeed encrypted_seed;
+    const bool encrypted = Crypto::EncryptSeedPhrase(password, mnemonic, encrypted_seed);
+    audit_check(encrypted && encrypted_seed.salt.size() >= 16 &&
+                    !encrypted_seed.encrypted_data.empty() &&
+                    encrypted_seed.verification_hash.size() == 32,
+                "Seed phrase encryption");
+
+    std::vector<std::string> decrypted;
+    audit_check(
+        Crypto::DecryptSeedPhrase(password, encrypted_seed, decrypted) && decrypted == mnemonic,
+        "Seed phrase decryption");
+
+    decrypted.clear();
+    audit_check(!Crypto::DecryptSeedPhrase("WrongPassword9!", encrypted_seed, decrypted) &&
+                    decrypted.empty(),
+                "Reject wrong seed password via AEAD");
+
+    Crypto::EncryptedSeed tampered = encrypted_seed;
+    tampered.encrypted_data.back() ^= 0x01;
+    decrypted.clear();
+    audit_check(!Crypto::DecryptSeedPhrase(password, tampered, decrypted),
+                "Reject tampered seed ciphertext");
+}
+
 void audit_2fa_totp() {
     print_audit_header("2FA / TOTP Security");
 
@@ -245,11 +398,14 @@ int main() {
         audit_encryption_standards();
         audit_key_derivation();
         audit_bip39_standards();
+        audit_base_encodings_and_paths();
+        audit_seed_storage();
         audit_2fa_totp();
 
         print_audit_header("Audit Summary");
-        std::cout << "Security Audit completed. Review any FAIL items above." << std::endl;
-        return 0;
+        std::cout << "Security Audit completed with " << g_audit_failures << " failure(s)."
+                  << std::endl;
+        return g_audit_failures == 0 ? 0 : 1;
 
     } catch (const std::exception& e) {
         std::cout << "\nCRITICAL ERROR: Audit aborted with exception: " << e.what() << std::endl;

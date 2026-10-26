@@ -245,7 +245,8 @@ static void testDeriveLitecoinAddresses(const std::vector<std::string>& wordlist
     std::cout << "    Generated 5 Litecoin addresses (m/44'/2'/0'/0/x):" << std::endl;
     for (size_t i = 0; i < ltc_addresses.size(); i++) {
         std::cout << "      Address " << i << ": " << ltc_addresses[i] << std::endl;
-        TEST_ASSERT(ltc_addresses[i][0] == 'L', "Litecoin address should start with L");
+        TEST_ASSERT(Crypto::IsValidAddressFormat(ltc_addresses[i], Crypto::ChainType::LITECOIN),
+                    "Litecoin address should pass checksum validation");
     }
 
     TEST_PASS();
@@ -295,10 +296,11 @@ static void testLitecoinAddressValidation() {
 
     // Standard Litecoin addresses
     std::vector<std::pair<std::string, bool>> test_addresses = {
-        {"LajyQBeZaBA1ekzMwGhU4UsFyu2adqEL29", true},  // L... (P2PKH)
-        {"M8T1vHq7Fh4S5w6E8g9aUb1c2d3e4f5g6h", true},  // M... (P2SH) - Valid Base58 (No 0, O, I, l)
-        {"3CDJNfdWX8m2k28DQ38w4R8j5s6t7u8v9w", true},  // 3... (Legacy P2SH)
-        {"ltc1qgqqgqqgqqgqqgqqgqqgqqgqqgqqgqqgqqgqqgq", true},  // ltc1... (Bech32)
+        {"LKKHMBjCU89fyFNgSRprDoD8Jb25N8uWvd", true},           // L... (P2PKH)
+        {"M7zVKQKmtV5Rc7erVGVVC3khZbXxsS5HEX", true},           // M... (P2SH)
+        {"31nM1WuowNDzocNxPPW9NQWJEtwWpjfcLj", true},           // 3... (Legacy P2SH)
+        {"ltc1qqypqxpq9qcrsszg2pvxq6rs0zqg3yyc5dyg36p", true},  // ltc1... (Bech32)
+        {"LKKHMBjCU89fyFNgSRprDoD8Jb25N8uWve", false},          // Bad checksum
         {"1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", false},          // Bitcoin mainnet
         {"0x71C7656EC7ab88b098defB751B7401B5f6d8976F", false},  // Ethereum
         {"invalid_address", false}};

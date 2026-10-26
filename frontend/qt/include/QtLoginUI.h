@@ -37,11 +37,11 @@ class QtLoginUI : public QWidget {
     void loginRequested(const QString& username, const QString& password);
     void registerRequested(const QString& username, const QString& password);
     void totpVerificationRequired(const QString& username, const QString& password,
-                                  const QString& totpCode);
+                                  const QString& totpCode, const QString& preAuthToken);
     void loginSuccessful(const QString& sessionId);
 
   public slots:
-    void onLoginResult(bool success, const QString& message);
+    void onLoginResult(bool success, const QString& message, const QString& preAuthToken);
     void onRegisterResult(bool success, const QString& message);
 
   private slots:

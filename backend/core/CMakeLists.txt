@@ -14,9 +14,8 @@ target_include_directories(Crypto PUBLIC
 target_link_libraries(Crypto PUBLIC unofficial::secp256k1 unofficial::secp256k1_precomputed)
 
 if(NOT WIN32)
-  find_package(unofficial-sodium CONFIG REQUIRED)
   find_package(OpenSSL REQUIRED)
-  target_link_libraries(Crypto PRIVATE unofficial-sodium::sodium OpenSSL::Crypto)
+  target_link_libraries(Crypto PRIVATE OpenSSL::Crypto)
 endif()
 
 # Use cross-platform compiler-specific flags with security features

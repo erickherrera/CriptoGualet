@@ -73,6 +73,7 @@ class QtWalletUI : public QWidget {
     void setTokenRepository(Repository::TokenRepository* tokenRepo);
     void setCurrentUserId(int userId);
     void setSessionId(const QString& sessionId);
+    void clearSessionData();
     bool authenticateMockUser(const QString& username, const QString& password);
     void setMockUser(const QString& username);
     void applyTheme();

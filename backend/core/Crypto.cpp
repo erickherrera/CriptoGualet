@@ -8,11 +8,11 @@
 #endif
 
 #ifndef _WIN32
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
-#include <sodium.h>
 #include <unistd.h>
 #endif
 
@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <ctime>
@@ -44,28 +45,164 @@
 namespace Crypto {
 
 namespace {
-inline std::vector<uint8_t> ToMutableBuffer(const uint8_t* data, size_t length) {
-    if (!data || length == 0)
-        return {};
-    return std::vector<uint8_t>(data, data + length);
+constexpr size_t kAes256KeySize = 32;
+constexpr size_t kGcmIvSize = 12;
+constexpr size_t kGcmTagSize = 16;
+
+// Work factor for wallet/database key derivation. OWASP 2023 recommends
+// >= 210,000 iterations for PBKDF2-HMAC-SHA512; 600,000 adds margin for the
+// offline-attack scenario of a stolen wallet file.
+constexpr uint32_t kPbkdf2Iterations = 600000;
+// Bounds for iteration counts that are read back from storage. A corrupted or
+// tampered value must not be able to turn key derivation into a denial of
+// service (or a trivially cheap unlock).
+constexpr uint32_t kPbkdf2MinStoredIterations = 1000;
+constexpr uint32_t kPbkdf2MaxStoredIterations = 10000000;
+
+// Domain separator used to prove a derived key unlocks the seed vault.
+constexpr char kSeedVerifierContext[] = "CriptoGualet seed verification v1";
+
+// secp256k1 group order n and floor(n/2), big-endian, for low-S normalization
+// (BIP-62 for Bitcoin, EIP-2 for Ethereum).
+constexpr uint8_t kSecp256k1N[32] = {
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE,
+    0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41};
+constexpr uint8_t kSecp256k1HalfN[32] = {
+    0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0x5D, 0x57, 0x6E, 0x73, 0x57, 0xA4, 0x50, 0x1D, 0xDF, 0xE9, 0x2F, 0x46, 0x68, 0x1B, 0x20, 0xA0};
+
+// True when s > n/2, i.e. the signature is in the "high-S" form that Bitcoin
+// and Ethereum consensus rules reject.
+inline bool IsHighS(const uint8_t* s32) {
+    return std::memcmp(s32, kSecp256k1HalfN, sizeof(kSecp256k1HalfN)) > 0;
 }
+
+// Replaces s with n - s (big-endian modular negation). Must only be used for
+// valid signatures with 0 < s < n.
+inline void NegateS(uint8_t* s32) {
+    int borrow = 0;
+    for (int i = 31; i >= 0; --i) {
+        int diff = static_cast<int>(kSecp256k1N[i]) - static_cast<int>(s32[i]) - borrow;
+        if (diff < 0) {
+            diff += 256;
+            borrow = 1;
+        } else {
+            borrow = 0;
+        }
+        s32[i] = static_cast<uint8_t>(diff);
+    }
+}
+
+inline bool IsSaneIterationCount(uint32_t iterations) {
+    return iterations >= kPbkdf2MinStoredIterations && iterations <= kPbkdf2MaxStoredIterations;
+}
+
+// Best-effort zeroization of a sensitive buffer when leaving scope, so early
+// returns cannot leave key material behind in freed heap memory.
+class ScopedWipe {
+  public:
+    explicit ScopedWipe(std::vector<uint8_t>& buffer) : buffer_(buffer) {
+    }
+    ~ScopedWipe() {
+        if (!buffer_.empty()) {
+            SecureClear(buffer_.data(), buffer_.size());
+        }
+    }
+    ScopedWipe(const ScopedWipe&) = delete;
+    ScopedWipe& operator=(const ScopedWipe&) = delete;
+
+  private:
+    std::vector<uint8_t>& buffer_;
+};
+
+#ifdef _WIN32
+bool BCryptHmac(LPCWSTR algorithm, size_t digest_size, const uint8_t* key, size_t key_len,
+                const uint8_t* data, size_t data_len, std::vector<uint8_t>& out) {
+    out.clear();
+    if (digest_size == 0 || digest_size > static_cast<size_t>(ULONG_MAX) ||
+        key_len > static_cast<size_t>(ULONG_MAX) || data_len > static_cast<size_t>(ULONG_MAX) ||
+        (key_len > 0 && key == nullptr) || (data_len > 0 && data == nullptr)) {
+        return false;
+    }
+
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    BCRYPT_HASH_HANDLE hHash = nullptr;
+    NTSTATUS st =
+        BCryptOpenAlgorithmProvider(&hAlg, algorithm, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG);
+    if (!BCRYPT_SUCCESS(st)) {
+        return false;
+    }
+
+    st = BCryptCreateHash(hAlg, &hHash, nullptr, 0, key_len > 0 ? const_cast<PUCHAR>(key) : nullptr,
+                          static_cast<ULONG>(key_len), 0);
+    if (BCRYPT_SUCCESS(st) && data_len > 0) {
+        st = BCryptHashData(hHash, const_cast<PUCHAR>(data), static_cast<ULONG>(data_len), 0);
+    }
+
+    std::vector<uint8_t> digest(digest_size, 0);
+    if (BCRYPT_SUCCESS(st)) {
+        st = BCryptFinishHash(hHash, digest.data(), static_cast<ULONG>(digest.size()), 0);
+    }
+
+    if (hHash != nullptr) {
+        BCryptDestroyHash(hHash);
+    }
+    BCryptCloseAlgorithmProvider(hAlg, 0);
+
+    if (!BCRYPT_SUCCESS(st)) {
+        SecureWipeVector(digest);
+        return false;
+    }
+
+    out = std::move(digest);
+    return true;
+}
+#endif
 }  // namespace
 
-// Global secp256k1 context (initialized once)
+// Global secp256k1 context (initialized once).
+// The context is randomized after creation: ECDSA signing then depends on
+// secret randomization data, which hardens nonce generation against
+// side-channel and lattice (hidden-number-model) attacks. See
+// secp256k1_context_randomize() for details. Returns nullptr only on
+// allocation failure; callers must null-check before use.
 static secp256k1_context* GetSecp256k1Context() {
-    static secp256k1_context* ctx =
-        secp256k1_context_create(SECP256K1_CONTEXT_SIGN | SECP256K1_CONTEXT_VERIFY);
+    static secp256k1_context* ctx = [] {
+        secp256k1_context* created =
+            secp256k1_context_create(SECP256K1_CONTEXT_SIGN | SECP256K1_CONTEXT_VERIFY);
+        if (created != nullptr) {
+            std::array<uint8_t, 32> seed{};
+            if (RandBytes(seed.data(), seed.size())) {
+                const int randomized = secp256k1_context_randomize(created, seed.data());
+                (void)randomized;
+            }
+            SecureClear(seed.data(), seed.size());
+        }
+        return created;
+    }();
     return ctx;
 }
 
 // === Random Number Generation ===
 bool RandBytes(void* buf, size_t len) {
+    if (len == 0) {
+        return true;
+    }
+    if (buf == nullptr) {
+        return false;
+    }
 #ifdef _WIN32
+    if (len > static_cast<size_t>(ULONG_MAX)) {
+        return false;
+    }
     return BCRYPT_SUCCESS(BCryptGenRandom(nullptr, static_cast<PUCHAR>(buf),
                                           static_cast<ULONG>(len),
                                           BCRYPT_USE_SYSTEM_PREFERRED_RNG));
 #else
-    return RAND_bytes(static_cast<unsigned char*>(buf), static_cast<int>(len)) == 1;
+    if (len > static_cast<size_t>(INT_MAX)) {
+        return false;
+    }
+    return RAND_priv_bytes(static_cast<unsigned char*>(buf), static_cast<int>(len)) == 1;
 #endif
 }
 
@@ -74,6 +211,8 @@ std::string B64Encode(const std::vector<uint8_t>& data) {
     if (data.empty())
         return {};
 #ifdef _WIN32
+    if (data.size() > static_cast<size_t>(ULONG_MAX))
+        return {};
     DWORD outLen = 0;
     if (!CryptBinaryToStringA(data.data(), static_cast<DWORD>(data.size()),
                               CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &outLen))
@@ -86,15 +225,17 @@ std::string B64Encode(const std::vector<uint8_t>& data) {
         out.pop_back();
     return out;
 #else
-    int outLen = 4 * (static_cast<int>((data.size() + 2) / 3));
-    std::string out(outLen, '\0');
-    const int rawLen = static_cast<int>(data.size());
-    int ret = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(&out[0]), data.data(), rawLen);
-    if (ret < 0)
+    if (data.size() > static_cast<size_t>(INT_MAX) / 4 * 3)
         return {};
-    // EVP_EncodeBlock returns length including null terminator if it added one,
-    // but we managed string size ourselves.
-    out.resize(ret);
+    const int rawLen = static_cast<int>(data.size());
+    const int outLen = 4 * ((rawLen + 2) / 3);
+    // EVP_EncodeBlock() writes a NUL terminator past the encoded bytes, so the
+    // buffer must hold outLen + 1 bytes to avoid a one-byte overflow.
+    std::string out(static_cast<size_t>(outLen) + 1, '\0');
+    const int ret = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(&out[0]), data.data(), rawLen);
+    if (ret < 0 || ret > outLen)
+        return {};
+    out.resize(static_cast<size_t>(ret));
     return out;
 #endif
 }
@@ -102,32 +243,44 @@ std::string B64Encode(const std::vector<uint8_t>& data) {
 std::vector<uint8_t> B64Decode(const std::string& s) {
     if (s.empty())
         return {};
+    if (s.size() % 4 != 0)
+        return {};
 #ifdef _WIN32
+    if (s.size() > static_cast<size_t>(ULONG_MAX))
+        return {};
     DWORD outLen = 0;
     if (!CryptStringToBinaryA(s.c_str(), static_cast<DWORD>(s.size()), CRYPT_STRING_BASE64, nullptr,
                               &outLen, nullptr, nullptr))
         return {};
     std::vector<uint8_t> out(outLen);
     if (!CryptStringToBinaryA(s.c_str(), static_cast<DWORD>(s.size()), CRYPT_STRING_BASE64,
-                              out.data(), &outLen, nullptr, nullptr))
+                              out.data(), &outLen, nullptr, nullptr)) {
+        SecureWipeVector(out);
         return {};
+    }
     return out;
 #else
-    int outLen = 3 * (static_cast<int>(s.size() / 4));
-    std::vector<uint8_t> out(outLen);
+    if (s.size() > static_cast<size_t>(INT_MAX))
+        return {};
+    std::vector<uint8_t> out(3 * (s.size() / 4));
     const int rawLen = static_cast<int>(s.size());
     int ret =
         EVP_DecodeBlock(out.data(), reinterpret_cast<const unsigned char*>(s.c_str()), rawLen);
-    if (ret < 0)
+    if (ret < 0) {
+        SecureWipeVector(out);
         return {};
+    }
 
-    // Padding adjustment
-    int padding = 0;
-    if (s.size() > 0 && s[s.size() - 1] == '=')
+    size_t padding = 0;
+    if (!s.empty() && s.back() == '=')
         padding++;
     if (s.size() > 1 && s[s.size() - 2] == '=')
         padding++;
-    out.resize(ret - padding);
+    if (padding > 2 || static_cast<size_t>(ret) < padding) {
+        SecureWipeVector(out);
+        return {};
+    }
+    out.resize(static_cast<size_t>(ret) - padding);
     return out;
 #endif
 }
@@ -135,16 +288,28 @@ std::vector<uint8_t> B64Decode(const std::string& s) {
 // === Hash Functions ===
 bool SHA256(const uint8_t* data, size_t len, std::array<uint8_t, 32>& out) {
     out.fill(uint8_t(0));
+    if (len > 0 && data == nullptr)
+        return false;
 #ifdef _WIN32
+    if (len > static_cast<size_t>(ULONG_MAX))
+        return false;
+
     BCRYPT_ALG_HANDLE hAlg = nullptr;
     BCRYPT_HASH_HANDLE hHash = nullptr;
-    DWORD hashLen = 0, objLen = 0;
+    DWORD digestLen = 0, objLen = 0, resultLen = 0;
     NTSTATUS st = BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
     if (!BCRYPT_SUCCESS(st))
         return false;
 
+    st = BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&digestLen),
+                           sizeof(digestLen), &resultLen, 0);
+    if (!BCRYPT_SUCCESS(st) || digestLen != out.size()) {
+        BCryptCloseAlgorithmProvider(hAlg, 0);
+        return false;
+    }
+
     st = BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objLen),
-                           sizeof(objLen), &hashLen, 0);
+                           sizeof(objLen), &resultLen, 0);
     if (!BCRYPT_SUCCESS(st)) {
         BCryptCloseAlgorithmProvider(hAlg, 0);
         return false;
@@ -157,23 +322,24 @@ bool SHA256(const uint8_t* data, size_t len, std::array<uint8_t, 32>& out) {
         return false;
     }
 
-    std::vector<uint8_t> mutable_data = ToMutableBuffer(data, len);
-    st = BCryptHashData(
-        hHash, mutable_data.empty() ? nullptr : reinterpret_cast<PUCHAR>(mutable_data.data()),
-        static_cast<ULONG>(len), 0);
-    if (!BCRYPT_SUCCESS(st)) {
-        BCryptDestroyHash(hHash);
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
+    if (len > 0) {
+        st = BCryptHashData(hHash, const_cast<PUCHAR>(data), static_cast<ULONG>(len), 0);
+    }
+    if (BCRYPT_SUCCESS(st)) {
+        st = BCryptFinishHash(hHash, out.data(), static_cast<ULONG>(out.size()), 0);
     }
 
-    st = BCryptFinishHash(hHash, out.data(), static_cast<ULONG>(out.size()), 0);
     BCryptDestroyHash(hHash);
     BCryptCloseAlgorithmProvider(hAlg, 0);
-    return BCRYPT_SUCCESS(st);
+    if (!BCRYPT_SUCCESS(st)) {
+        out.fill(uint8_t(0));
+        return false;
+    }
+    return true;
 #else
     unsigned int hashLen = 0;
-    if (EVP_Digest(data, len, out.data(), &hashLen, EVP_sha256(), nullptr) != 1) {
+    if (EVP_Digest(data, len, out.data(), &hashLen, EVP_sha256(), nullptr) != 1 || hashLen != 32) {
+        out.fill(uint8_t(0));
         return false;
     }
     return true;
@@ -201,6 +367,16 @@ static uint32_t RIPEMD160_ROL(uint32_t value, int bits) {
 }
 
 bool RIPEMD160(const uint8_t* data, size_t len, std::array<uint8_t, 20>& out) {
+    out.fill(uint8_t(0));
+    if (len > 0 && data == nullptr) {
+        return false;
+    }
+    // The padding encodes the message length in bits; reject inputs that would
+    // overflow the 64-bit bit counter.
+    if (len > static_cast<size_t>(UINT64_MAX) / 8) {
+        return false;
+    }
+
     // RIPEMD-160 constants
     static const uint32_t KL[5] = {0x00000000, 0x5A827999, 0x6ED9EBA1, 0x8F1BBCDC, 0xA953FD4E};
     static const uint32_t KR[5] = {0x50A28BE6, 0x5C4DD124, 0x6D703EF3, 0x7A6D76E9, 0x00000000};
@@ -243,7 +419,12 @@ bool RIPEMD160(const uint8_t* data, size_t len, std::array<uint8_t, 20>& out) {
         new_len++;
 
     std::vector<uint8_t> padded(new_len + 8);
-    std::memcpy(padded.data(), data, len);
+    // The padded buffer mirrors the (potentially secret) input, e.g. private
+    // keys being hashed; zeroize it when the function returns.
+    ScopedWipe wipe_padded(padded);
+    if (len > 0) {
+        std::memcpy(padded.data(), data, len);
+    }
     padded[len] = 0x80;
 
     // Append length in little-endian
@@ -371,6 +552,11 @@ static void Keccak_f1600(uint64_t state[25]) {
 }
 
 bool Keccak256(const uint8_t* data, size_t len, std::array<uint8_t, 32>& out) {
+    out.fill(uint8_t(0));
+    if (len > 0 && data == nullptr) {
+        return false;
+    }
+
     // Keccak-256 uses rate = 1088 bits (136 bytes), capacity = 512 bits
     const size_t rate = 136;
     const size_t rate_in_words = rate / 8;
@@ -398,7 +584,9 @@ bool Keccak256(const uint8_t* data, size_t len, std::array<uint8_t, 32>& out) {
     // Keccak-256 uses pad10*1 padding: append 0x01, then zeros, then 0x80
     uint8_t last_block[136] = {0};
     size_t offset = block_count * rate;
-    std::memcpy(last_block, data + offset, len);
+    if (len > 0) {
+        std::memcpy(last_block, data + offset, len);
+    }
 
     // Append padding: 0x01 for Keccak (not 0x06 for SHA3)
     last_block[len] = 0x01;
@@ -421,252 +609,134 @@ bool Keccak256(const uint8_t* data, size_t len, std::array<uint8_t, 32>& out) {
         }
     }
 
+    // The state and the final block contain the (potentially secret) message.
+    SecureClear(state, sizeof(state));
+    SecureClear(last_block, sizeof(last_block));
+
     return true;
 }
 
 bool HMAC_SHA256(const std::vector<uint8_t>& key, const uint8_t* data, size_t data_len,
                  std::vector<uint8_t>& out) {
-    std::vector<uint8_t> hmac_result(32, 0);
+    out.clear();
+    if (key.size() > static_cast<size_t>(INT_MAX) || data_len > static_cast<size_t>(INT_MAX) ||
+        (data_len > 0 && data == nullptr)) {
+        return false;
+    }
 #ifdef _WIN32
-    BCRYPT_ALG_HANDLE hAlg = nullptr;
-    BCRYPT_HASH_HANDLE hHash = nullptr;
-    NTSTATUS st = BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr,
-                                              BCRYPT_ALG_HANDLE_HMAC_FLAG);
-    if (!BCRYPT_SUCCESS(st))
-        return false;
-
-    std::vector<uint8_t> mutable_key = key;
-    st = BCryptCreateHash(hAlg, &hHash, nullptr, 0, reinterpret_cast<PUCHAR>(mutable_key.data()),
-                          static_cast<ULONG>(mutable_key.size()), 0);
-
-    std::vector<uint8_t> mutable_data = ToMutableBuffer(data, data_len);
-
-    st = BCryptHashData(
-        hHash, mutable_data.empty() ? nullptr : reinterpret_cast<PUCHAR>(mutable_data.data()),
-        static_cast<ULONG>(data_len), 0);
-    if (!BCRYPT_SUCCESS(st)) {
-        BCryptDestroyHash(hHash);
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
-    }
-
-    st = BCryptFinishHash(hHash, hmac_result.data(), static_cast<ULONG>(hmac_result.size()), 0);
-    BCryptDestroyHash(hHash);
-    BCryptCloseAlgorithmProvider(hAlg, 0);
-    if (!BCRYPT_SUCCESS(st))
-        return false;
+    return BCryptHmac(BCRYPT_SHA256_ALGORITHM, 32, key.data(), key.size(), data, data_len, out);
 #else
-    unsigned int outLen = 0;
-    const int dataLength = static_cast<int>(data_len);
-    if (!HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), data, dataLength,
-              hmac_result.data(), &outLen)) {
+    static const uint8_t empty_input = 0;
+    const uint8_t* input = data_len > 0 ? data : &empty_input;
+    std::array<uint8_t, EVP_MAX_MD_SIZE> digest{};
+    unsigned int out_len = 0;
+    if (HMAC(EVP_sha256(), key.empty() ? nullptr : key.data(), static_cast<int>(key.size()), input,
+             static_cast<int>(data_len), digest.data(), &out_len) == nullptr ||
+        out_len != 32) {
+        SecureClear(digest.data(), digest.size());
         return false;
     }
-#endif
-    out = std::move(hmac_result);
-    return true;
-}
-
-// Helper for manual HMAC
-static bool SHA512_Raw(const uint8_t* data, size_t len, std::vector<uint8_t>& out) {
-    out.resize(64);
-#ifdef _WIN32
-    BCRYPT_ALG_HANDLE hAlg = nullptr;
-    BCRYPT_HASH_HANDLE hHash = nullptr;
-
-    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA512_ALGORITHM, nullptr, 0)))
-        return false;
-
-    if (!BCRYPT_SUCCESS(BCryptCreateHash(hAlg, &hHash, nullptr, 0, nullptr, 0, 0))) {
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
-    }
-
-    std::vector<uint8_t> mutable_data = ToMutableBuffer(data, len);
-    if (!BCRYPT_SUCCESS(BCryptHashData(
-            hHash, mutable_data.empty() ? nullptr : reinterpret_cast<PUCHAR>(mutable_data.data()),
-            static_cast<ULONG>(len), 0))) {
-        BCryptDestroyHash(hHash);
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
-    }
-
-    NTSTATUS st = BCryptFinishHash(hHash, out.data(), static_cast<ULONG>(out.size()), 0);
-    BCryptDestroyHash(hHash);
-    BCryptCloseAlgorithmProvider(hAlg, 0);
-    return BCRYPT_SUCCESS(st);
-#else
-    unsigned int outLen = 0;
-    if (EVP_Digest(data, len, out.data(), &outLen, EVP_sha512(), nullptr) != 1) {
-        return false;
-    }
+    out.assign(digest.data(), digest.data() + out_len);
+    SecureClear(digest.data(), digest.size());
     return true;
 #endif
 }
 
 bool HMAC_SHA512(const std::vector<uint8_t>& key, const uint8_t* data, size_t data_len,
                  std::vector<uint8_t>& out) {
-    std::vector<uint8_t> hmac_result(64, 0);
-#ifdef _WIN32
-    const size_t blockSize = 128;  // SHA-512 block size
-    std::vector<uint8_t> processedKey(blockSize, 0);
-
-    if (key.size() > blockSize) {
-        std::vector<uint8_t> hash;
-        if (!SHA512_Raw(key.data(), key.size(), hash))
-            return false;
-        std::memcpy(processedKey.data(), hash.data(), hash.size());
-    } else {
-        std::memcpy(processedKey.data(), key.data(), key.size());
-    }
-
-    std::vector<uint8_t> ipad(blockSize);
-    std::vector<uint8_t> opad(blockSize);
-
-    for (size_t i = 0; i < blockSize; ++i) {
-        ipad[i] = processedKey[i] ^ 0x36;
-        opad[i] = processedKey[i] ^ 0x5c;
-    }
-
-    // Inner hash: SHA512(ipad || data)
-    std::vector<uint8_t> mutable_data = ToMutableBuffer(data, data_len);
-    std::vector<uint8_t> innerHash;
-    {
-        BCRYPT_ALG_HANDLE hAlg = nullptr;
-        BCRYPT_HASH_HANDLE hHash = nullptr;
-        if (!BCRYPT_SUCCESS(
-                BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA512_ALGORITHM, nullptr, 0)))
-            return false;
-        if (!BCRYPT_SUCCESS(BCryptCreateHash(hAlg, &hHash, nullptr, 0, nullptr, 0, 0))) {
-            BCryptCloseAlgorithmProvider(hAlg, 0);
-            return false;
-        }
-
-        BCryptHashData(hHash, ipad.data(), static_cast<ULONG>(ipad.size()), 0);
-        BCryptHashData(
-            hHash, mutable_data.empty() ? nullptr : reinterpret_cast<PUCHAR>(mutable_data.data()),
-            static_cast<ULONG>(data_len), 0);
-
-        innerHash.resize(64);
-        BCryptFinishHash(hHash, innerHash.data(), static_cast<ULONG>(innerHash.size()), 0);
-        BCryptDestroyHash(hHash);
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-    }
-
-    // Outer hash: SHA512(opad || innerHash)
-    {
-        BCRYPT_ALG_HANDLE hAlg = nullptr;
-        BCRYPT_HASH_HANDLE hHash = nullptr;
-        if (!BCRYPT_SUCCESS(
-                BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA512_ALGORITHM, nullptr, 0)))
-            return false;
-        if (!BCRYPT_SUCCESS(BCryptCreateHash(hAlg, &hHash, nullptr, 0, nullptr, 0, 0))) {
-            BCryptCloseAlgorithmProvider(hAlg, 0);
-            return false;
-        }
-
-        BCryptHashData(hHash, opad.data(), static_cast<ULONG>(opad.size()), 0);
-        BCryptHashData(hHash, innerHash.data(), static_cast<ULONG>(innerHash.size()), 0);
-
-        BCryptFinishHash(hHash, hmac_result.data(), static_cast<ULONG>(hmac_result.size()), 0);
-        BCryptDestroyHash(hHash);
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-    }
-
-    // Wipe sensitive data
-    SecureWipeVector(processedKey);
-    SecureWipeVector(ipad);
-    SecureWipeVector(opad);
-#else
-    unsigned int outLen = 0;
-    const int dataLength = static_cast<int>(data_len);
-    if (!HMAC(EVP_sha512(), key.data(), static_cast<int>(key.size()), data, dataLength,
-              hmac_result.data(), &outLen)) {
+    out.clear();
+    if (key.size() > static_cast<size_t>(INT_MAX) || data_len > static_cast<size_t>(INT_MAX) ||
+        (data_len > 0 && data == nullptr)) {
         return false;
     }
-#endif
-    out = std::move(hmac_result);
+#ifdef _WIN32
+    return BCryptHmac(BCRYPT_SHA512_ALGORITHM, 64, key.data(), key.size(), data, data_len, out);
+#else
+    static const uint8_t empty_input = 0;
+    const uint8_t* input = data_len > 0 ? data : &empty_input;
+    std::array<uint8_t, EVP_MAX_MD_SIZE> digest{};
+    unsigned int out_len = 0;
+    if (HMAC(EVP_sha512(), key.empty() ? nullptr : key.data(), static_cast<int>(key.size()), input,
+             static_cast<int>(data_len), digest.data(), &out_len) == nullptr ||
+        out_len != 64) {
+        SecureClear(digest.data(), digest.size());
+        return false;
+    }
+    out.assign(digest.data(), digest.data() + out_len);
+    SecureClear(digest.data(), digest.size());
     return true;
+#endif
 }
 
 // === Key Derivation Functions ===
+static bool PBKDF2_Derive(const std::string& password, const uint8_t* salt, size_t salt_len,
+                          uint32_t iterations, std::vector<uint8_t>& out_key, size_t dk_len,
+                          bool use_sha512) {
+    out_key.clear();
+    if (dk_len == 0 || dk_len > static_cast<size_t>(INT_MAX) || iterations == 0 ||
+        password.size() > static_cast<size_t>(INT_MAX) || salt_len > static_cast<size_t>(INT_MAX) ||
+        (salt_len > 0 && salt == nullptr)) {
+        return false;
+    }
+
+#ifdef _WIN32
+    if (dk_len > static_cast<size_t>(ULONG_MAX) ||
+        password.size() > static_cast<size_t>(ULONG_MAX) ||
+        salt_len > static_cast<size_t>(ULONG_MAX)) {
+        return false;
+    }
+
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    NTSTATUS st = BCryptOpenAlgorithmProvider(
+        &hAlg, use_sha512 ? BCRYPT_SHA512_ALGORITHM : BCRYPT_SHA256_ALGORITHM, nullptr,
+        BCRYPT_ALG_HANDLE_HMAC_FLAG);
+    if (!BCRYPT_SUCCESS(st)) {
+        return false;
+    }
+
+    std::vector<uint8_t> derived_key(dk_len, 0);
+    st = BCryptDeriveKeyPBKDF2(
+        hAlg,
+        password.empty() ? nullptr : reinterpret_cast<PUCHAR>(const_cast<char*>(password.data())),
+        static_cast<ULONG>(password.size()), salt_len > 0 ? const_cast<PUCHAR>(salt) : nullptr,
+        static_cast<ULONG>(salt_len), iterations, derived_key.data(),
+        static_cast<ULONG>(derived_key.size()), 0);
+    BCryptCloseAlgorithmProvider(hAlg, 0);
+
+    if (!BCRYPT_SUCCESS(st)) {
+        SecureWipeVector(derived_key);
+        return false;
+    }
+
+    out_key = std::move(derived_key);
+    return true;
+#else
+    if (iterations > static_cast<uint32_t>(INT_MAX)) {
+        return false;
+    }
+    const EVP_MD* md = use_sha512 ? EVP_sha512() : EVP_sha256();
+    std::vector<uint8_t> derived_key(dk_len, 0);
+    if (PKCS5_PBKDF2_HMAC(password.c_str(), static_cast<int>(password.size()), salt,
+                          static_cast<int>(salt_len), static_cast<int>(iterations), md,
+                          static_cast<int>(dk_len), derived_key.data()) != 1) {
+        SecureWipeVector(derived_key);
+        return false;
+    }
+    out_key = std::move(derived_key);
+    return true;
+#endif
+}
+
 bool PBKDF2_HMAC_SHA256(const std::string& password, const uint8_t* salt, size_t salt_len,
                         uint32_t iterations, std::vector<uint8_t>& out_key, size_t dk_len) {
-    out_key.assign(dk_len, 0);
-    const size_t hash_len = 32;
-    const size_t blocks = (dk_len + hash_len - 1) / hash_len;
-
-    std::vector<uint8_t> key(password.begin(), password.end());
-    std::vector<uint8_t> block_input(salt_len + 4);
-    std::memcpy(block_input.data(), salt, salt_len);
-
-    for (size_t i = 0; i < blocks; ++i) {
-        uint32_t block_num = static_cast<uint32_t>(i + 1);
-        block_input[salt_len] = (block_num >> 24) & 0xFF;
-        block_input[salt_len + 1] = (block_num >> 16) & 0xFF;
-        block_input[salt_len + 2] = (block_num >> 8) & 0xFF;
-        block_input[salt_len + 3] = (block_num) & 0xFF;
-
-        std::vector<uint8_t> u, result(hash_len, 0);
-
-        if (!HMAC_SHA256(key, block_input.data(), block_input.size(), u))
-            return false;
-
-        for (size_t j = 0; j < hash_len; ++j)
-            result[j] = u[j];
-
-        for (uint32_t iter = 1; iter < iterations; ++iter) {
-            if (!HMAC_SHA256(key, u.data(), u.size(), u))
-                return false;
-            for (size_t j = 0; j < hash_len; ++j)
-                result[j] ^= u[j];
-        }
-
-        size_t copy_len = std::min(hash_len, dk_len - i * hash_len);
-        std::memcpy(out_key.data() + i * hash_len, result.data(), copy_len);
-    }
-    return true;
+    return PBKDF2_Derive(password, salt, salt_len, iterations, out_key, dk_len, false);
 }
 
 bool PBKDF2_HMAC_SHA512(const std::string& password, const uint8_t* salt, size_t salt_len,
                         uint32_t iterations, std::vector<uint8_t>& out_key, size_t dk_len) {
-    out_key.assign(dk_len, 0);
-    const size_t hash_len = 64;
-    const size_t blocks = (dk_len + hash_len - 1) / hash_len;
-
-    std::vector<uint8_t> key(password.begin(), password.end());
-    std::vector<uint8_t> block_input(salt_len + 4);
-    std::memcpy(block_input.data(), salt, salt_len);
-
-    for (size_t i = 0; i < blocks; ++i) {
-        uint32_t block_num = static_cast<uint32_t>(i + 1);
-        block_input[salt_len] = (block_num >> 24) & 0xFF;
-        block_input[salt_len + 1] = (block_num >> 16) & 0xFF;
-        block_input[salt_len + 2] = (block_num >> 8) & 0xFF;
-        block_input[salt_len + 3] = (block_num) & 0xFF;
-
-        std::vector<uint8_t> u, result(hash_len, 0);
-
-        if (!HMAC_SHA512(key, block_input.data(), block_input.size(), u))
-            return false;
-
-        for (size_t j = 0; j < hash_len; ++j)
-            result[j] = u[j];
-
-        for (uint32_t iter = 1; iter < iterations; ++iter) {
-            if (!HMAC_SHA512(key, u.data(), u.size(), u))
-                return false;
-            for (size_t j = 0; j < hash_len; ++j)
-                result[j] ^= u[j];
-        }
-
-        size_t copy_len = std::min(hash_len, dk_len - i * hash_len);
-        std::memcpy(out_key.data() + i * hash_len, result.data(), copy_len);
-    }
-    return true;
+    return PBKDF2_Derive(password, salt, salt_len, iterations, out_key, dk_len, true);
 }
 
-// === Windows DPAPI Functions ===
 // === Windows DPAPI Functions ===
 bool DPAPI_Protect(const std::vector<uint8_t>& plaintext, const std::string& entropy_str,
                    std::vector<uint8_t>& ciphertext) {
@@ -681,11 +751,18 @@ bool DPAPI_Protect(const std::vector<uint8_t>& plaintext, const std::string& ent
     entropy.cbData = static_cast<DWORD>(mutable_entropy.size());
 
     if (!CryptProtectData(&in, L"seed", &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
-                          &out))
+                          &out)) {
+        SecureClear(mutable_plaintext.data(), mutable_plaintext.size());
+        SecureClear(mutable_entropy.data(), mutable_entropy.size());
         return false;
+    }
 
     ciphertext.assign(out.pbData, out.pbData + out.cbData);
     LocalFree(out.pbData);
+    // Local copies hold the plaintext/entropy: zeroize before they go out of
+    // scope so the secret is not left in freed heap memory.
+    SecureClear(mutable_plaintext.data(), mutable_plaintext.size());
+    SecureClear(mutable_entropy.data(), mutable_entropy.size());
     return true;
 #else
     (void)plaintext;
@@ -708,11 +785,18 @@ bool DPAPI_Unprotect(const std::vector<uint8_t>& ciphertext, const std::string& 
     entropy.cbData = static_cast<DWORD>(mutable_entropy.size());
 
     if (!CryptUnprotectData(&in, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
-                            &out))
+                            &out)) {
+        SecureClear(mutable_ciphertext.data(), mutable_ciphertext.size());
+        SecureClear(mutable_entropy.data(), mutable_entropy.size());
         return false;
+    }
 
     plaintext.assign(out.pbData, out.pbData + out.cbData);
+    SecureClear(out.pbData, out.cbData);
     LocalFree(out.pbData);
+    // Zeroize our local input/entropy copies before returning.
+    SecureClear(mutable_ciphertext.data(), mutable_ciphertext.size());
+    SecureClear(mutable_entropy.data(), mutable_entropy.size());
     return true;
 #else
     (void)ciphertext;
@@ -723,6 +807,32 @@ bool DPAPI_Unprotect(const std::vector<uint8_t>& ciphertext, const std::string& 
 }
 
 // === BIP-39 Cryptographic Functions ===
+// Structural integrity checks for the BIP-39 wordlist: exactly 2048 entries,
+// strictly increasing (sorted and unique), lowercase ASCII only, 3-8
+// characters. Rejects truncated or tampered wordlist files before they can
+// influence mnemonic generation or validation. The official English list
+// satisfies all of these properties.
+static bool IsValidBIP39Wordlist(const std::vector<std::string>& wordlist) {
+    if (wordlist.size() != 2048) {
+        return false;
+    }
+    for (size_t i = 0; i < wordlist.size(); ++i) {
+        const std::string& word = wordlist[i];
+        if (word.size() < 3 || word.size() > 8) {
+            return false;
+        }
+        for (char c : word) {
+            if (c < 'a' || c > 'z') {
+                return false;
+            }
+        }
+        if (i > 0 && !(wordlist[i - 1] < word)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool LoadBIP39Wordlist(std::vector<std::string>& wordlist) {
     wordlist.clear();
 
@@ -823,11 +933,11 @@ bool LoadBIP39Wordlist(std::vector<std::string>& wordlist) {
             }
             f.close();
 
-            if (wordlist.size() == 2048) {
-                // Successfully loaded wordlist
+            if (IsValidBIP39Wordlist(wordlist)) {
+                // Successfully loaded a structurally valid wordlist
                 return true;
             }
-            // Wrong number of words - try next path
+            // Wrong contents - try next path
             wordlist.clear();
         }
     }
@@ -845,8 +955,10 @@ bool GenerateEntropy(size_t bits, std::vector<uint8_t>& out) {
 bool MnemonicFromEntropy(const std::vector<uint8_t>& entropy,
                          const std::vector<std::string>& wordlist,
                          std::vector<std::string>& outMnemonic) {
-    if (wordlist.size() != 2048)
+    if (wordlist.size() != 2048 || entropy.size() < 16 || entropy.size() > 32 ||
+        entropy.size() % 4 != 0) {
         return false;
+    }
     const size_t ENT = entropy.size() * 8;
     const size_t CS = ENT / 32;
     const size_t MS = ENT + CS;
@@ -867,6 +979,8 @@ bool MnemonicFromEntropy(const std::vector<uint8_t>& entropy,
         int bit = (hash[byteIdx] >> bitInByte) & 1;
         bits.push_back(bit);
     }
+    // Checksum bits captured: discard the hash, it mirrors the entropy.
+    SecureClear(hash.data(), hash.size());
 
     outMnemonic.clear();
     outMnemonic.reserve(words);
@@ -876,6 +990,8 @@ bool MnemonicFromEntropy(const std::vector<uint8_t>& entropy,
             idx = (idx << 1) | static_cast<uint32_t>(bits[i * 11 + j]);
         outMnemonic.push_back(wordlist[idx]);
     }
+    // The bit vector mirrors the wallet entropy.
+    SecureClear(bits.data(), bits.size() * sizeof(bits[0]));
     return outMnemonic.size() == words;
 }
 
@@ -892,8 +1008,11 @@ bool ValidateMnemonic(const std::vector<std::string>& mnemonic,
     bits.reserve(n * 11);
     for (const auto& w : mnemonic) {
         auto it = std::lower_bound(wordlist.begin(), wordlist.end(), w);
-        if (it == wordlist.end() || *it != w)
-            return false;  // word not in list
+        if (it == wordlist.end() || *it != w) {
+            // word not in list
+            SecureClear(bits.data(), bits.size() * sizeof(bits[0]));
+            return false;
+        }
         uint32_t idx = static_cast<uint32_t>(std::distance(wordlist.begin(), it));
         // push 11 bits
         for (int i = 10; i >= 0; --i)
@@ -912,50 +1031,83 @@ bool ValidateMnemonic(const std::vector<std::string>& mnemonic,
     }
     // Compute hash and compare checksum bits
     std::array<uint8_t, 32> hash{};
-    if (!SHA256(entropy.data(), entropy.size(), hash))
+    if (!SHA256(entropy.data(), entropy.size(), hash)) {
+        SecureWipeVector(entropy);
+        SecureClear(bits.data(), bits.size() * sizeof(bits[0]));
         return false;
+    }
 
+    bool valid = true;
     for (size_t i = 0; i < CS; ++i) {
         size_t bitIdx = ENT + i;
-        int expected = bits[bitIdx];
+        const int expected = bits[bitIdx];
         size_t byteIdx = i / 8;
         int bitInByte = 7 - (i % 8);
-        int actual = (hash[byteIdx] >> bitInByte) & 1;
-        if (expected != actual)
-            return false;
+        const int actual = (hash[byteIdx] >> bitInByte) & 1;
+        if (expected != actual) {
+            valid = false;
+            break;
+        }
     }
-    return true;
+
+    // The reconstructed entropy and bit vector are the wallet seed material.
+    SecureWipeVector(entropy);
+    SecureClear(bits.data(), bits.size() * sizeof(bits[0]));
+    SecureClear(hash.data(), hash.size());
+    return valid;
 }
 
 bool BIP39_SeedFromMnemonic(const std::vector<std::string>& mnemonic, const std::string& passphrase,
                             std::array<uint8_t, 64>& outSeed) {
+    outSeed.fill(uint8_t(0));
+    const size_t word_count = mnemonic.size();
+    if (!(word_count == 12 || word_count == 15 || word_count == 18 || word_count == 21 ||
+          word_count == 24)) {
+        return false;
+    }
+
     std::ostringstream oss;
     for (size_t i = 0; i < mnemonic.size(); ++i) {
         if (i)
             oss << ' ';
         oss << mnemonic[i];
     }
-    const std::string sentence = oss.str();
-    const std::string salt_str = std::string("mnemonic") + passphrase;
+    std::string sentence = oss.str();
+    std::string salt_str = std::string("mnemonic") + passphrase;
 
     std::vector<uint8_t> dk;
-    if (!PBKDF2_HMAC_SHA512(sentence, reinterpret_cast<const uint8_t*>(salt_str.data()),
-                            salt_str.size(), 2048, dk, 64)) {
-        return false;
+    bool ok = PBKDF2_HMAC_SHA512(sentence, reinterpret_cast<const uint8_t*>(salt_str.data()),
+                                 salt_str.size(), 2048, dk, 64);
+    if (ok && dk.size() == outSeed.size()) {
+        std::memcpy(outSeed.data(), dk.data(), outSeed.size());
+    } else {
+        ok = false;
+        outSeed.fill(uint8_t(0));
     }
-    std::memcpy(outSeed.data(), dk.data(), 64);
-    std::fill(dk.begin(), dk.end(), uint8_t(0));
-    return true;
+
+    SecureWipeString(sentence);
+    SecureWipeString(salt_str);
+    SecureWipeVector(dk);
+    return ok;
 }
 
 // === Utility Functions ===
 bool ConstantTimeEquals(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
-    if (a.size() != b.size())
+    if (a.size() != b.size()) {
         return false;
-    unsigned char diff = 0;
-    for (size_t i = 0; i < a.size(); ++i)
-        diff |= (a[i] ^ b[i]);
+    }
+    if (a.empty()) {
+        return true;
+    }
+#ifdef _WIN32
+    volatile uint8_t diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff = static_cast<uint8_t>(diff | (a[i] ^ b[i]));
+    }
     return diff == 0;
+#else
+    return CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
+#endif
 }
 
 // === Memory Security Functions ===
@@ -970,20 +1122,7 @@ void SecureClear(void* ptr, size_t size) {
 #ifdef _WIN32
     RtlSecureZeroMemory(ptr, size);
 #else
-    static bool sodium_initialized = false;
-    if (!sodium_initialized) {
-        if (sodium_init() < 0) {
-            // Fallback if sodium fails to initialize
-            volatile uint8_t* vptr = static_cast<volatile uint8_t*>(ptr);
-            for (size_t i = 0; i < size; ++i) {
-                vptr[i] = 0;
-            }
-            __sync_synchronize();
-            return;
-        }
-        sodium_initialized = true;
-    }
-    sodium_memzero(ptr, size);
+    OPENSSL_cleanse(ptr, size);
 #endif
 }
 
@@ -1010,8 +1149,7 @@ bool DeriveWalletKey(const std::string& password, const std::vector<uint8_t>& sa
         return false;
     }
 
-    const uint32_t iterations = 600000;  // Strong iteration count
-    return PBKDF2_HMAC_SHA512(password, salt.data(), salt.size(), iterations, derived_key,
+    return PBKDF2_HMAC_SHA512(password, salt.data(), salt.size(), kPbkdf2Iterations, derived_key,
                               key_length);
 }
 
@@ -1024,117 +1162,138 @@ bool DeriveDBEncryptionKey(const std::string& password, const std::vector<uint8_
 bool AES_GCM_Encrypt(const std::vector<uint8_t>& key, const std::vector<uint8_t>& plaintext,
                      const std::vector<uint8_t>& aad, std::vector<uint8_t>& ciphertext,
                      std::vector<uint8_t>& iv, std::vector<uint8_t>& tag) {
-    if (key.size() != 32)  // AES-256 key required
-        return false;
+    ciphertext.clear();
+    iv.clear();
+    tag.clear();
 
-    // Generate random IV
-    iv.resize(12);  // 96-bit IV for GCM
-    if (!RandBytes(iv.data(), iv.size()))
+    if (key.size() != kAes256KeySize) {
         return false;
+    }
+
+    // Fresh 96-bit random nonce for every message (NIST SP 800-38D §8.2.1).
+    // GCM fails catastrophically on nonce reuse, so the nonce must never be
+    // derived from state that can repeat. With random 96-bit nonces the
+    // birthday bound limits a single key to ~2^32 messages; the wallet's
+    // per-key volumes are orders of magnitude below that.
+    iv.resize(kGcmIvSize);
+    if (!RandBytes(iv.data(), iv.size())) {
+        SecureWipeVector(iv);
+        return false;
+    }
+
+    auto fail = [&]() -> bool {
+        SecureWipeVector(ciphertext);
+        SecureWipeVector(iv);
+        SecureWipeVector(tag);
+        return false;
+    };
 
 #ifdef _WIN32
-    std::vector<uint8_t> key_data(key.begin(), key.end());
-    std::vector<uint8_t> plaintext_data(plaintext.begin(), plaintext.end());
-    std::vector<uint8_t> aad_data(aad.begin(), aad.end());
-    std::vector<uint8_t> nonce(iv.begin(), iv.end());
-    std::vector<uint8_t> chainModeMode(sizeof(BCRYPT_CHAIN_MODE_GCM));
-    std::memcpy(chainModeMode.data(), BCRYPT_CHAIN_MODE_GCM, chainModeMode.size());
+    if (plaintext.size() > static_cast<size_t>(ULONG_MAX) ||
+        aad.size() > static_cast<size_t>(ULONG_MAX)) {
+        return fail();
+    }
+
+    std::vector<uint8_t> chain_mode(sizeof(BCRYPT_CHAIN_MODE_GCM));
+    std::memcpy(chain_mode.data(), BCRYPT_CHAIN_MODE_GCM, chain_mode.size());
 
     BCRYPT_ALG_HANDLE hAlg = nullptr;
     BCRYPT_KEY_HANDLE hKey = nullptr;
 
     NTSTATUS st = BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_AES_ALGORITHM, nullptr, 0);
-    if (!BCRYPT_SUCCESS(st))
-        return false;
-
-    st = BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE, chainModeMode.data(),
-                           static_cast<ULONG>(chainModeMode.size()), 0);
     if (!BCRYPT_SUCCESS(st)) {
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
+        return fail();
     }
 
-    st = BCryptGenerateSymmetricKey(hAlg, &hKey, nullptr, 0,
-                                    reinterpret_cast<PUCHAR>(key_data.data()),
-                                    static_cast<ULONG>(key_data.size()), 0);
+    st = BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE, chain_mode.data(),
+                           static_cast<ULONG>(chain_mode.size()), 0);
     if (!BCRYPT_SUCCESS(st)) {
         BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
+        return fail();
     }
 
-    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO authInfo;
-    BCRYPT_INIT_AUTH_MODE_INFO(authInfo)
-    authInfo.pbNonce = nonce.empty() ? nullptr : nonce.data();
-    authInfo.cbNonce = static_cast<ULONG>(nonce.size());
-    authInfo.pbAuthData = aad_data.empty() ? nullptr : aad_data.data();
-    authInfo.cbAuthData = static_cast<ULONG>(aad_data.size());
+    st = BCryptGenerateSymmetricKey(hAlg, &hKey, nullptr, 0, const_cast<PUCHAR>(key.data()),
+                                    static_cast<ULONG>(key.size()), 0);
+    if (!BCRYPT_SUCCESS(st)) {
+        BCryptCloseAlgorithmProvider(hAlg, 0);
+        return fail();
+    }
 
-    tag.resize(16);
-    authInfo.pbTag = tag.data();
-    authInfo.cbTag = static_cast<ULONG>(tag.size());
+    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO auth_info;
+    BCRYPT_INIT_AUTH_MODE_INFO(auth_info)
+    auth_info.pbNonce = iv.data();
+    auth_info.cbNonce = static_cast<ULONG>(iv.size());
+    auth_info.pbAuthData = aad.empty() ? nullptr : const_cast<PUCHAR>(aad.data());
+    auth_info.cbAuthData = static_cast<ULONG>(aad.size());
+
+    tag.resize(kGcmTagSize);
+    auth_info.pbTag = tag.data();
+    auth_info.cbTag = static_cast<ULONG>(tag.size());
 
     ULONG result_len = 0;
     ciphertext.resize(plaintext.size());
 
-    st = BCryptEncrypt(
-        hKey, plaintext_data.empty() ? nullptr : reinterpret_cast<PUCHAR>(plaintext_data.data()),
-        static_cast<ULONG>(plaintext_data.size()), &authInfo, nullptr, 0, ciphertext.data(),
-        static_cast<ULONG>(ciphertext.size()), &result_len, 0);
+    st = BCryptEncrypt(hKey, plaintext.empty() ? nullptr : const_cast<PUCHAR>(plaintext.data()),
+                       static_cast<ULONG>(plaintext.size()), &auth_info, nullptr, 0,
+                       ciphertext.empty() ? nullptr : ciphertext.data(),
+                       static_cast<ULONG>(ciphertext.size()), &result_len, 0);
 
     BCryptDestroyKey(hKey);
     BCryptCloseAlgorithmProvider(hAlg, 0);
 
-    if (!BCRYPT_SUCCESS(st)) {
-        SecureWipeVector(ciphertext);
-        SecureWipeVector(iv);
-        SecureWipeVector(tag);
-        return false;
+    if (!BCRYPT_SUCCESS(st) || result_len != plaintext.size()) {
+        return fail();
     }
 #else
-    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-    if (!ctx)
-        return false;
-
-    if (EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1) {
-        EVP_CIPHER_CTX_free(ctx);
-        return false;
+    if (plaintext.size() > static_cast<size_t>(INT_MAX) ||
+        aad.size() > static_cast<size_t>(INT_MAX)) {
+        return fail();
     }
 
-    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(iv.size()), nullptr) !=
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) {
+        return fail();
+    }
+
+    if (EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(iv.size()), nullptr) !=
+            1 ||
+        EVP_EncryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data()) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        return fail();
+    }
+
+    int len = 0;
+    int total_len = 0;
+    if (!aad.empty() &&
+        EVP_EncryptUpdate(ctx, nullptr, &len, aad.data(), static_cast<int>(aad.size())) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        return fail();
+    }
+
+    ciphertext.resize(plaintext.size() + kGcmTagSize);
+    len = 0;
+    if (!plaintext.empty()) {
+        if (EVP_EncryptUpdate(ctx, ciphertext.data(), &len, plaintext.data(),
+                              static_cast<int>(plaintext.size())) != 1) {
+            EVP_CIPHER_CTX_free(ctx);
+            return fail();
+        }
+        total_len += len;
+    }
+
+    if (EVP_EncryptFinal_ex(ctx, ciphertext.data() + total_len, &len) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        return fail();
+    }
+    total_len += len;
+    ciphertext.resize(static_cast<size_t>(total_len));
+
+    tag.resize(kGcmTagSize);
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, static_cast<int>(tag.size()), tag.data()) !=
         1) {
         EVP_CIPHER_CTX_free(ctx);
-        return false;
-    }
-
-    if (EVP_EncryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data()) != 1) {
-        EVP_CIPHER_CTX_free(ctx);
-        return false;
-    }
-
-    int len;
-    if (!aad.empty()) {
-        if (EVP_EncryptUpdate(ctx, nullptr, &len, aad.data(), static_cast<int>(aad.size())) != 1) {
-            EVP_CIPHER_CTX_free(ctx);
-            return false;
-        }
-    }
-
-    ciphertext.resize(plaintext.size());
-    if (EVP_EncryptUpdate(ctx, ciphertext.data(), &len, plaintext.data(),
-                          static_cast<int>(plaintext.size())) != 1) {
-        EVP_CIPHER_CTX_free(ctx);
-        return false;
-    }
-
-    if (EVP_EncryptFinal_ex(ctx, nullptr, &len) != 1) {
-        EVP_CIPHER_CTX_free(ctx);
-        return false;
-    }
-
-    tag.resize(16);
-    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, 16, tag.data()) != 1) {
-        EVP_CIPHER_CTX_free(ctx);
-        return false;
+        return fail();
     }
 
     EVP_CIPHER_CTX_free(ctx);
@@ -1145,116 +1304,121 @@ bool AES_GCM_Encrypt(const std::vector<uint8_t>& key, const std::vector<uint8_t>
 bool AES_GCM_Decrypt(const std::vector<uint8_t>& key, const std::vector<uint8_t>& ciphertext,
                      const std::vector<uint8_t>& aad, const std::vector<uint8_t>& iv,
                      const std::vector<uint8_t>& tag, std::vector<uint8_t>& plaintext) {
-    if (key.size() != 32 || iv.size() != 12 || tag.size() != 16)
+    plaintext.clear();
+    if (key.size() != kAes256KeySize || iv.size() != kGcmIvSize || tag.size() != kGcmTagSize) {
         return false;
+    }
 
 #ifdef _WIN32
-    std::vector<uint8_t> key_data(key.begin(), key.end());
-    std::vector<uint8_t> nonce(iv.begin(), iv.end());
-    std::vector<uint8_t> aad_data(aad.begin(), aad.end());
-    std::vector<uint8_t> tag_data(tag.begin(), tag.end());
-    std::vector<uint8_t> ciphertext_data(ciphertext.begin(), ciphertext.end());
-    std::vector<uint8_t> chainModeMode(sizeof(BCRYPT_CHAIN_MODE_GCM));
-    std::memcpy(chainModeMode.data(), BCRYPT_CHAIN_MODE_GCM, chainModeMode.size());
+    if (ciphertext.size() > static_cast<size_t>(ULONG_MAX) ||
+        aad.size() > static_cast<size_t>(ULONG_MAX)) {
+        return false;
+    }
+
+    std::vector<uint8_t> chain_mode(sizeof(BCRYPT_CHAIN_MODE_GCM));
+    std::memcpy(chain_mode.data(), BCRYPT_CHAIN_MODE_GCM, chain_mode.size());
 
     BCRYPT_ALG_HANDLE hAlg = nullptr;
     BCRYPT_KEY_HANDLE hKey = nullptr;
 
     NTSTATUS st = BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_AES_ALGORITHM, nullptr, 0);
-    if (!BCRYPT_SUCCESS(st))
+    if (!BCRYPT_SUCCESS(st)) {
         return false;
+    }
 
-    st = BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE, chainModeMode.data(),
-                           static_cast<ULONG>(chainModeMode.size()), 0);
+    st = BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE, chain_mode.data(),
+                           static_cast<ULONG>(chain_mode.size()), 0);
     if (!BCRYPT_SUCCESS(st)) {
         BCryptCloseAlgorithmProvider(hAlg, 0);
         return false;
     }
 
-    st = BCryptGenerateSymmetricKey(hAlg, &hKey, nullptr, 0,
-                                    reinterpret_cast<PUCHAR>(key_data.data()),
-                                    static_cast<ULONG>(key_data.size()), 0);
+    st = BCryptGenerateSymmetricKey(hAlg, &hKey, nullptr, 0, const_cast<PUCHAR>(key.data()),
+                                    static_cast<ULONG>(key.size()), 0);
     if (!BCRYPT_SUCCESS(st)) {
         BCryptCloseAlgorithmProvider(hAlg, 0);
         return false;
     }
 
-    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO authInfo;
-    BCRYPT_INIT_AUTH_MODE_INFO(authInfo)
-    authInfo.pbNonce = nonce.empty() ? nullptr : nonce.data();
-    authInfo.cbNonce = static_cast<ULONG>(nonce.size());
-    authInfo.pbAuthData = aad_data.empty() ? nullptr : aad_data.data();
-    authInfo.cbAuthData = static_cast<ULONG>(aad_data.size());
-    authInfo.pbTag = tag_data.empty() ? nullptr : tag_data.data();
-    authInfo.cbTag = static_cast<ULONG>(tag_data.size());
+    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO auth_info;
+    BCRYPT_INIT_AUTH_MODE_INFO(auth_info)
+    auth_info.pbNonce = const_cast<PUCHAR>(iv.data());
+    auth_info.cbNonce = static_cast<ULONG>(iv.size());
+    auth_info.pbAuthData = aad.empty() ? nullptr : const_cast<PUCHAR>(aad.data());
+    auth_info.cbAuthData = static_cast<ULONG>(aad.size());
+    auth_info.pbTag = const_cast<PUCHAR>(tag.data());
+    auth_info.cbTag = static_cast<ULONG>(tag.size());
 
     ULONG result_len = 0;
     plaintext.resize(ciphertext.size());
 
-    st = BCryptDecrypt(
-        hKey, ciphertext_data.empty() ? nullptr : reinterpret_cast<PUCHAR>(ciphertext_data.data()),
-        static_cast<ULONG>(ciphertext_data.size()), &authInfo, nullptr, 0, plaintext.data(),
-        static_cast<ULONG>(plaintext.size()), &result_len, 0);
+    st = BCryptDecrypt(hKey, ciphertext.empty() ? nullptr : const_cast<PUCHAR>(ciphertext.data()),
+                       static_cast<ULONG>(ciphertext.size()), &auth_info, nullptr, 0,
+                       plaintext.empty() ? nullptr : plaintext.data(),
+                       static_cast<ULONG>(plaintext.size()), &result_len, 0);
 
     BCryptDestroyKey(hKey);
     BCryptCloseAlgorithmProvider(hAlg, 0);
 
-    if (!BCRYPT_SUCCESS(st)) {
+    if (!BCRYPT_SUCCESS(st) || result_len > ciphertext.size()) {
         SecureWipeVector(plaintext);
         return false;
     }
 
-    plaintext.resize(result_len);
+    plaintext.resize(static_cast<size_t>(result_len));
 #else
+    if (ciphertext.size() > static_cast<size_t>(INT_MAX) ||
+        aad.size() > static_cast<size_t>(INT_MAX)) {
+        return false;
+    }
+
     EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-    if (!ctx)
+    if (!ctx) {
         return false;
+    }
 
-    if (EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1) {
+    auto fail = [&]() -> bool {
         EVP_CIPHER_CTX_free(ctx);
-        return false;
-    }
-
-    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(iv.size()), nullptr) !=
-        1) {
-        EVP_CIPHER_CTX_free(ctx);
-        return false;
-    }
-
-    if (EVP_DecryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data()) != 1) {
-        EVP_CIPHER_CTX_free(ctx);
-        return false;
-    }
-
-    std::vector<uint8_t> tag_data(tag.begin(), tag.end());
-
-    int len;
-    if (!aad.empty()) {
-        if (EVP_DecryptUpdate(ctx, nullptr, &len, aad.data(), static_cast<int>(aad.size())) != 1) {
-            EVP_CIPHER_CTX_free(ctx);
-            return false;
-        }
-    }
-
-    plaintext.resize(ciphertext.size());
-    if (EVP_DecryptUpdate(ctx, plaintext.data(), &len, ciphertext.data(),
-                          static_cast<int>(ciphertext.size())) != 1) {
-        EVP_CIPHER_CTX_free(ctx);
-        return false;
-    }
-
-    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, 16, tag_data.data()) != 1) {
-        EVP_CIPHER_CTX_free(ctx);
-        return false;
-    }
-
-    int ret = EVP_DecryptFinal_ex(ctx, plaintext.data() + len, &len);
-    EVP_CIPHER_CTX_free(ctx);
-
-    if (ret <= 0) {
         SecureWipeVector(plaintext);
         return false;
+    };
+
+    if (EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(iv.size()), nullptr) !=
+            1 ||
+        EVP_DecryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data()) != 1) {
+        return fail();
     }
+
+    int len = 0;
+    int total_len = 0;
+    if (!aad.empty() &&
+        EVP_DecryptUpdate(ctx, nullptr, &len, aad.data(), static_cast<int>(aad.size())) != 1) {
+        return fail();
+    }
+
+    plaintext.resize(ciphertext.size() + kGcmTagSize);
+    len = 0;
+    if (!ciphertext.empty()) {
+        if (EVP_DecryptUpdate(ctx, plaintext.data(), &len, ciphertext.data(),
+                              static_cast<int>(ciphertext.size())) != 1) {
+            return fail();
+        }
+        total_len += len;
+    }
+
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, static_cast<int>(tag.size()),
+                            const_cast<uint8_t*>(tag.data())) != 1) {
+        return fail();
+    }
+
+    if (EVP_DecryptFinal_ex(ctx, plaintext.data() + total_len, &len) <= 0) {
+        return fail();
+    }
+    total_len += len;
+
+    EVP_CIPHER_CTX_free(ctx);
+    plaintext.resize(static_cast<size_t>(total_len));
 #endif
     return true;
 }
@@ -1262,7 +1426,8 @@ bool AES_GCM_Decrypt(const std::vector<uint8_t>& key, const std::vector<uint8_t>
 // === Database Encryption Functions ===
 bool EncryptDBData(const std::vector<uint8_t>& key, const std::vector<uint8_t>& data,
                    std::vector<uint8_t>& encrypted_blob) {
-    if (key.size() != 32 || data.empty())
+    encrypted_blob.clear();
+    if (key.size() != kAes256KeySize || data.empty())
         return false;
 
     std::vector<uint8_t> ciphertext, iv, tag;
@@ -1288,13 +1453,17 @@ bool EncryptDBData(const std::vector<uint8_t>& key, const std::vector<uint8_t>& 
 
 bool DecryptDBData(const std::vector<uint8_t>& key, const std::vector<uint8_t>& encrypted_blob,
                    std::vector<uint8_t>& data) {
-    if (key.size() != 32 || encrypted_blob.size() < 28)  // min: 12(IV) + 16(TAG)
+    data.clear();
+    if (key.size() != kAes256KeySize || encrypted_blob.size() < kGcmIvSize + kGcmTagSize) {
         return false;
+    }
 
     // Extract components: [IV(12)] + [TAG(16)] + [CIPHERTEXT]
-    std::vector<uint8_t> iv(encrypted_blob.begin(), encrypted_blob.begin() + 12);
-    std::vector<uint8_t> tag(encrypted_blob.begin() + 12, encrypted_blob.begin() + 28);
-    std::vector<uint8_t> ciphertext(encrypted_blob.begin() + 28, encrypted_blob.end());
+    const auto iv_end = encrypted_blob.begin() + static_cast<std::ptrdiff_t>(kGcmIvSize);
+    const auto tag_end = iv_end + static_cast<std::ptrdiff_t>(kGcmTagSize);
+    std::vector<uint8_t> iv(encrypted_blob.begin(), iv_end);
+    std::vector<uint8_t> tag(iv_end, tag_end);
+    std::vector<uint8_t> ciphertext(tag_end, encrypted_blob.end());
     std::vector<uint8_t> aad;  // No additional authenticated data
 
     bool success = AES_GCM_Decrypt(key, ciphertext, aad, iv, tag, data);
@@ -1311,139 +1480,129 @@ bool DecryptDBData(const std::vector<uint8_t>& key, const std::vector<uint8_t>& 
 
 bool EncryptSeedPhrase(const std::string& password, const std::vector<std::string>& mnemonic,
                        EncryptedSeed& encrypted_seed) {
+    encrypted_seed = EncryptedSeed{};
     if (password.empty() || mnemonic.empty())
         return false;
 
-    // Generate random salt
-    encrypted_seed.salt.resize(32);
-    if (!RandBytes(encrypted_seed.salt.data(), encrypted_seed.salt.size()))
-        return false;
-
-    // Derive encryption key
     std::vector<uint8_t> encryption_key;
-    if (!DeriveWalletKey(password, encrypted_seed.salt, encryption_key, 32))
+    std::string mnemonic_str;
+    std::vector<uint8_t> mnemonic_data;
+    auto fail = [&]() -> bool {
+        SecureWipeVector(encryption_key);
+        SecureWipeString(mnemonic_str);
+        SecureWipeVector(mnemonic_data);
+        encrypted_seed = EncryptedSeed{};
         return false;
+    };
 
-    // Serialize mnemonic
-    std::ostringstream oss;
+    if (!GenerateSecureSalt(encrypted_seed.salt, 32)) {
+        return fail();
+    }
+
+    if (!DeriveWalletKey(password, encrypted_seed.salt, encryption_key, kAes256KeySize)) {
+        return fail();
+    }
+
+    mnemonic_str.reserve(mnemonic.size() * 12);
     for (size_t i = 0; i < mnemonic.size(); ++i) {
-        if (i > 0)
-            oss << " ";
-        oss << mnemonic[i];
+        if (i > 0) {
+            mnemonic_str.push_back(' ');
+        }
+        mnemonic_str += mnemonic[i];
     }
-    std::string mnemonic_str = oss.str();
-    std::vector<uint8_t> mnemonic_data(mnemonic_str.begin(), mnemonic_str.end());
+    mnemonic_data.assign(mnemonic_str.begin(), mnemonic_str.end());
 
-    // Encrypt the mnemonic
     if (!EncryptDBData(encryption_key, mnemonic_data, encrypted_seed.encrypted_data)) {
-        SecureWipeVector(encryption_key);
-        SecureWipeString(mnemonic_str);
-        SecureWipeVector(mnemonic_data);
-        return false;
+        return fail();
     }
 
-    // Create verification hash (password + salt)
-    std::vector<uint8_t> password_data(password.begin(), password.end());
-    std::vector<uint8_t> combined_data;
-    combined_data.insert(combined_data.end(), password_data.begin(), password_data.end());
-    combined_data.insert(combined_data.end(), encrypted_seed.salt.begin(),
-                         encrypted_seed.salt.end());
-
-    std::array<uint8_t, 32> hash_result;
-    if (!SHA256(combined_data.data(), combined_data.size(), hash_result)) {
-        SecureWipeVector(encryption_key);
-        SecureWipeString(mnemonic_str);
-        SecureWipeVector(mnemonic_data);
-        SecureWipeVector(password_data);
-        SecureWipeVector(combined_data);
-        return false;
+    // Bind the stored verifier to this domain so it cannot be replayed as an
+    // HMAC for any other purpose.
+    std::vector<uint8_t> verifier;
+    if (!HMAC_SHA256(encryption_key, reinterpret_cast<const uint8_t*>(kSeedVerifierContext),
+                     sizeof(kSeedVerifierContext) - 1, verifier) ||
+        verifier.size() != 32) {
+        SecureWipeVector(verifier);
+        return fail();
     }
 
-    encrypted_seed.verification_hash.assign(hash_result.begin(), hash_result.end());
+    encrypted_seed.verification_hash = std::move(verifier);
 
-    // Clean up
     SecureWipeVector(encryption_key);
     SecureWipeString(mnemonic_str);
     SecureWipeVector(mnemonic_data);
-    SecureWipeVector(password_data);
-    SecureWipeVector(combined_data);
-
     return true;
 }
 
 bool DecryptSeedPhrase(const std::string& password, const EncryptedSeed& encrypted_seed,
                        std::vector<std::string>& mnemonic) {
-    if (password.empty() || encrypted_seed.salt.empty() || encrypted_seed.encrypted_data.empty())
-        return false;
-
-    // Verify password using stored hash
-    std::vector<uint8_t> password_data(password.begin(), password.end());
-    std::vector<uint8_t> combined_data;
-    combined_data.insert(combined_data.end(), password_data.begin(), password_data.end());
-    combined_data.insert(combined_data.end(), encrypted_seed.salt.begin(),
-                         encrypted_seed.salt.end());
-
-    std::array<uint8_t, 32> computed_hash;
-    if (!SHA256(combined_data.data(), combined_data.size(), computed_hash)) {
-        SecureWipeVector(password_data);
-        SecureWipeVector(combined_data);
+    mnemonic.clear();
+    if (password.empty() || encrypted_seed.salt.size() < 16 ||
+        encrypted_seed.encrypted_data.size() < kGcmIvSize + kGcmTagSize) {
         return false;
     }
 
-    std::vector<uint8_t> computed_hash_vec(computed_hash.begin(), computed_hash.end());
-    if (!ConstantTimeEquals(computed_hash_vec, encrypted_seed.verification_hash)) {
-        SecureWipeVector(password_data);
-        SecureWipeVector(combined_data);
-        SecureWipeVector(computed_hash_vec);
-        return false;  // Wrong password
-    }
-
-    // Derive decryption key
     std::vector<uint8_t> decryption_key;
-    if (!DeriveWalletKey(password, encrypted_seed.salt, decryption_key, 32)) {
-        SecureWipeVector(password_data);
-        SecureWipeVector(combined_data);
-        SecureWipeVector(computed_hash_vec);
+    if (!DeriveWalletKey(password, encrypted_seed.salt, decryption_key, kAes256KeySize)) {
         return false;
     }
 
-    // Decrypt the mnemonic
+    // Reject an incorrect password deterministically before attempting
+    // decryption. This does not replace authenticated encryption: the GCM tag
+    // still authenticates the ciphertext and plaintext.
+    if (!encrypted_seed.verification_hash.empty()) {
+        if (encrypted_seed.verification_hash.size() != 32) {
+            SecureWipeVector(decryption_key);
+            return false;
+        }
+        std::vector<uint8_t> expected_verifier;
+        const bool verifier_ok =
+            HMAC_SHA256(decryption_key, reinterpret_cast<const uint8_t*>(kSeedVerifierContext),
+                        sizeof(kSeedVerifierContext) - 1, expected_verifier) &&
+            ConstantTimeEquals(expected_verifier, encrypted_seed.verification_hash);
+        SecureWipeVector(expected_verifier);
+        if (!verifier_ok) {
+            SecureWipeVector(decryption_key);
+            return false;
+        }
+    }
+
     std::vector<uint8_t> decrypted_data;
     if (!DecryptDBData(decryption_key, encrypted_seed.encrypted_data, decrypted_data)) {
-        SecureWipeVector(password_data);
-        SecureWipeVector(combined_data);
-        SecureWipeVector(computed_hash_vec);
         SecureWipeVector(decryption_key);
         return false;
     }
 
-    // Parse mnemonic string
     std::string mnemonic_str(decrypted_data.begin(), decrypted_data.end());
     std::istringstream iss(mnemonic_str);
     std::string word;
-    mnemonic.clear();
     while (iss >> word) {
         mnemonic.push_back(word);
     }
 
-    // Clean up
-    SecureWipeVector(password_data);
-    SecureWipeVector(combined_data);
-    SecureWipeVector(computed_hash_vec);
     SecureWipeVector(decryption_key);
     SecureWipeVector(decrypted_data);
     SecureWipeString(mnemonic_str);
 
-    return !mnemonic.empty();
+    if (mnemonic.empty()) {
+        mnemonic.clear();
+        return false;
+    }
+    return true;
 }
 
 // === Secure Random Salt Generation ===
 bool GenerateSecureSalt(std::vector<uint8_t>& salt, size_t size) {
-    if (size < 16)
-        size = 32;  // Default to 256-bit salt
+    if (size < 16) {
+        size = 32;
+    }
 
     salt.resize(size);
-    return RandBytes(salt.data(), salt.size());
+    if (!RandBytes(salt.data(), salt.size())) {
+        SecureWipeVector(salt);
+        return false;
+    }
+    return true;
 }
 
 // === Database Key Management ===
@@ -1457,7 +1616,7 @@ bool CreateDatabaseKey(const std::string& password, DatabaseKeyInfo& key_info,
     if (!GenerateSecureSalt(key_info.salt, 32))
         return false;
 
-    key_info.iteration_count = 600000;  // Strong iteration count
+    key_info.iteration_count = kPbkdf2Iterations;
 
     // Derive database key
     if (!PBKDF2_HMAC_SHA512(password, key_info.salt.data(), key_info.salt.size(),
@@ -1478,14 +1637,22 @@ bool CreateDatabaseKey(const std::string& password, DatabaseKeyInfo& key_info,
 
     key_info.key_verification_hash.assign(hash_result.begin(), hash_result.end());
     SecureWipeVector(verification_data);
+    SecureClear(hash_result.data(), hash_result.size());
 
     return true;
 }
 
 bool VerifyDatabaseKey(const std::string& password, const DatabaseKeyInfo& key_info,
                        std::vector<uint8_t>& database_key) {
-    if (password.empty() || key_info.salt.empty())
+    if (password.empty() || key_info.salt.size() < 16 ||
+        key_info.key_verification_hash.size() != 32) {
         return false;
+    }
+    // The iteration count comes from storage: bounds-check it so a corrupted
+    // or tampered row cannot make unlocking either trivial or unbounded.
+    if (!IsSaneIterationCount(key_info.iteration_count)) {
+        return false;
+    }
 
     // Derive key
     if (!PBKDF2_HMAC_SHA512(password, key_info.salt.data(), key_info.salt.size(),
@@ -1509,6 +1676,7 @@ bool VerifyDatabaseKey(const std::string& password, const DatabaseKeyInfo& key_i
 
     SecureWipeVector(verification_data);
     SecureWipeVector(computed_hash_vec);
+    SecureClear(computed_hash.data(), computed_hash.size());
 
     if (!valid) {
         SecureWipeVector(database_key);
@@ -1544,7 +1712,7 @@ std::string EncodeBase58(const std::vector<uint8_t>& data) {
         ++leading_zeros;
     }
 
-    // Allocate enough space in big-endian base58 representation
+    // Allocate enough space for little-endian base58 digits (least significant first).
     std::vector<uint8_t> b58((data.size() - leading_zeros) * 138 / 100 + 1);
 
     // Process the bytes
@@ -1567,27 +1735,27 @@ std::string EncodeBase58(const std::vector<uint8_t>& data) {
         --b58_end;
     }
 
-    // Skip leading zeros in base58 result
-    size_t b58_leading_zeros = 0;
-    for (size_t i = 0; i < b58_end && b58[i] == 0; ++i) {
-        ++b58_leading_zeros;
-    }
-
-    // Translate the result into a string
+    // Translate the little-endian digits into a string in reverse order. Zero
+    // digits at b58[0] are significant: for example, 58 must encode as "21",
+    // not "1". Only leading zero bytes in the input map to leading '1's.
     std::string result;
-    result.reserve(leading_zeros + (b58_end - b58_leading_zeros));
+    result.reserve(leading_zeros + b58_end);
     result.assign(leading_zeros, '1');
 
-    for (size_t i = b58_leading_zeros; i < b58_end; ++i) {
+    for (size_t i = 0; i < b58_end; ++i) {
         result += BASE58_ALPHABET[b58[b58_end - 1 - i]];
     }
 
+    SecureWipeVector(b58);
     return result;
 }
 
 // Helper: Base58 decoding
 std::vector<uint8_t> DecodeBase58(const std::string& str) {
     std::vector<uint8_t> result;
+    if (str.size() > 1024) {
+        return result;
+    }
     // Map base58 characters to values
     static const int8_t mapBase58[256] = {
         -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
@@ -1606,7 +1774,7 @@ std::vector<uint8_t> DecodeBase58(const std::string& str) {
 
     // Skip leading spaces
     size_t i = 0;
-    while (i < str.length() && isspace(str[i]))
+    while (i < str.length() && std::isspace(static_cast<unsigned char>(str[i])))
         i++;
     // Skip and count leading '1's
     size_t zeroes = 0;
@@ -1618,11 +1786,13 @@ std::vector<uint8_t> DecodeBase58(const std::string& str) {
     size_t size = (str.length() - i) * 733 / 1000 + 1;  // log(58) / log(256), rounded up
     std::vector<uint8_t> b256(size);
     // Process the characters
-    while (i < str.length() && !isspace(str[i])) {
+    while (i < str.length() && !std::isspace(static_cast<unsigned char>(str[i]))) {
         // Decode base58 character
         int carry = mapBase58[static_cast<uint8_t>(str[i])];
-        if (carry == -1)  // Invalid b58 character
+        if (carry == -1) {  // Invalid b58 character
+            SecureWipeVector(b256);
             return std::vector<uint8_t>();
+        }
         int j = 0;
         for (std::vector<uint8_t>::reverse_iterator it = b256.rbegin();
              (it != b256.rend()) || (carry != 0); ++it, ++j) {
@@ -1649,6 +1819,7 @@ std::vector<uint8_t> DecodeBase58(const std::string& str) {
     result.assign(zeroes, 0x00);
     while (it != b256.end())
         result.push_back(*(it++));
+    SecureWipeVector(b256);
     return result;
 }
 
@@ -1657,23 +1828,38 @@ std::string EncodeBase58Check(const std::vector<uint8_t>& data) {
     // Add 4-byte checksum (first 4 bytes of double SHA256)
     std::array<uint8_t, 32> hash1, hash2;
     if (!SHA256(data.data(), data.size(), hash1)) {
+        SecureClear(hash1.data(), hash1.size());
         return "";
     }
     if (!SHA256(hash1.data(), hash1.size(), hash2)) {
+        SecureClear(hash1.data(), hash1.size());
+        SecureClear(hash2.data(), hash2.size());
         return "";
     }
 
     std::vector<uint8_t> data_with_checksum = data;
     data_with_checksum.insert(data_with_checksum.end(), hash2.begin(), hash2.begin() + 4);
 
-    return EncodeBase58(data_with_checksum);
+    std::string result = EncodeBase58(data_with_checksum);
+    SecureWipeVector(data_with_checksum);
+    // The hashes are computed over caller data that may include private keys
+    // (WIF encoding); discard the intermediates.
+    SecureClear(hash1.data(), hash1.size());
+    SecureClear(hash2.data(), hash2.size());
+    return result;
 }
 
 // Helper: Decode Base58Check to get payload (without version byte and checksum)
 bool DecodeBase58Check(const std::string& address, std::vector<uint8_t>& payload) {
+    payload.clear();
+    if (address.empty() || address.size() > 200) {
+        return false;
+    }
+
     std::vector<uint8_t> decoded = DecodeBase58(address);
     if (decoded.size() < 4) {
-        return false;  // Too short to contain checksum
+        SecureWipeVector(decoded);
+        return false;
     }
 
     // Split data and checksum
@@ -1682,22 +1868,36 @@ bool DecodeBase58Check(const std::string& address, std::vector<uint8_t>& payload
 
     // Calculate expected checksum
     std::array<uint8_t, 32> hash1, hash2;
-    if (!SHA256(data.data(), data.size(), hash1))
+    if (!SHA256(data.data(), data.size(), hash1)) {
+        SecureWipeVector(decoded);
+        SecureWipeVector(data);
         return false;
-    if (!SHA256(hash1.data(), hash1.size(), hash2))
+    }
+    if (!SHA256(hash1.data(), hash1.size(), hash2)) {
+        SecureWipeVector(decoded);
+        SecureWipeVector(data);
+        SecureClear(hash1.data(), hash1.size());
         return false;
-
-    // Compare checksums
-    for (size_t i = 0; i < 4; ++i) {
-        if (checksum[i] != hash2[i])
-            return false;
     }
 
-    payload = data;
-    return true;
+    // Compare in constant time; never short-circuit on the first mismatch.
+    const std::vector<uint8_t> expected(hash2.begin(), hash2.begin() + 4);
+    const bool checksum_ok = ConstantTimeEquals(checksum, expected);
+
+    if (checksum_ok) {
+        payload = data;
+    }
+
+    SecureWipeVector(decoded);
+    SecureWipeVector(data);
+    SecureWipeVector(checksum);
+    SecureClear(hash1.data(), hash1.size());
+    SecureClear(hash2.data(), hash2.size());
+    return checksum_ok;
 }
 
 bool ImportExtendedKey(const std::string& encoded, BIP32ExtendedKey& outKey) {
+    outKey = BIP32ExtendedKey{};
     // Decode Base58Check
     std::vector<uint8_t> decoded;
     if (!DecodeBase58Check(encoded, decoded)) {
@@ -1707,53 +1907,85 @@ bool ImportExtendedKey(const std::string& encoded, BIP32ExtendedKey& outKey) {
     // Check length: 4 (version) + 1 (depth) + 4 (fingerprint) + 4 (child) + 32 (chain) + 33 (key) =
     // 78
     if (decoded.size() != 78) {
+        SecureWipeVector(decoded);
         return false;
     }
 
     // Parse fields
     // Version bytes (4)
-    uint32_t version = ReadBE32(decoded.data());
-    // Determine if private or public based on version
-    // Mainnet Public: 0x0488B21E (xpub)
-    // Mainnet Private: 0x0488ADE4 (xprv)
-    // Testnet Public: 0x043587CF (tpub)
-    // Testnet Private: 0x04358394 (tprv)
-    bool isPrivate = (version == 0x0488ADE4 || version == 0x04358394);
+    const uint32_t version = ReadBE32(decoded.data());
+    const bool is_private = (version == 0x0488ADE4 || version == 0x04358394);
+    const bool is_public = (version == 0x0488B21E || version == 0x043587CF);
+    if (!is_private && !is_public) {
+        SecureWipeVector(decoded);
+        return false;
+    }
 
-    // Depth (1)
+    const uint8_t key_prefix = decoded[45];
+    if ((is_private && key_prefix != 0x00) ||
+        (is_public && key_prefix != 0x02 && key_prefix != 0x03)) {
+        SecureWipeVector(decoded);
+        return false;
+    }
+
+    auto* ctx = GetSecp256k1Context();
+    if (ctx == nullptr) {
+        SecureWipeVector(decoded);
+        return false;
+    }
+    if (is_private) {
+        if (!secp256k1_ec_seckey_verify(ctx, decoded.data() + 46)) {
+            SecureWipeVector(decoded);
+            return false;
+        }
+    } else {
+        secp256k1_pubkey pubkey;
+        if (!secp256k1_ec_pubkey_parse(ctx, &pubkey, decoded.data() + 45, 33)) {
+            SecureWipeVector(decoded);
+            return false;
+        }
+    }
+
     outKey.depth = decoded[4];
-
-    // Fingerprint (4)
     outKey.fingerprint = ReadBE32(decoded.data() + 5);
-
-    // Child number (4)
     outKey.childNumber = ReadBE32(decoded.data() + 9);
-
-    // Chain code (32)
     outKey.chainCode.assign(decoded.begin() + 13, decoded.begin() + 45);
-
-    // Key data (33)
     outKey.key.assign(decoded.begin() + 45, decoded.begin() + 78);
-    outKey.isPrivate = isPrivate;
+    outKey.isPrivate = is_private;
 
+    SecureWipeVector(decoded);
     return true;
 }
 
-// NOTE: For production use, this requires secp256k1 library for proper elliptic curve operations
-// This is a simplified implementation that provides the structure but needs external crypto library
-// TODO: Integrate secp256k1 for proper point addition and scalar multiplication
+// NOTE: elliptic curve operations are provided by libsecp256k1; see
+// GetSecp256k1Context() for the (randomized) signing/verification context.
 
 bool BIP32_MasterKeyFromSeed(const std::array<uint8_t, 64>& seed, BIP32ExtendedKey& masterKey) {
+    auto* ctx = GetSecp256k1Context();
+    if (ctx == nullptr) {
+        masterKey = BIP32ExtendedKey{};
+        return false;
+    }
+
     // BIP32 specifies: I = HMAC-SHA512(Key = "Bitcoin seed", Data = S)
     const char* hmac_key_str = "Bitcoin seed";
     std::vector<uint8_t> hmac_key(hmac_key_str, hmac_key_str + std::strlen(hmac_key_str));
 
     std::vector<uint8_t> I;
-    if (!HMAC_SHA512(hmac_key, seed.data(), seed.size(), I)) {
+    if (!HMAC_SHA512(hmac_key, seed.data(), seed.size(), I) || I.size() != 64) {
+        SecureWipeVector(I);
+        masterKey = BIP32ExtendedKey{};
         return false;
     }
 
     // Split I into two 32-byte sequences: IL (master private key) and IR (master chain code)
+    const bool valid_key = secp256k1_ec_seckey_verify(ctx, I.data());
+    if (!valid_key) {
+        SecureWipeVector(I);
+        masterKey = BIP32ExtendedKey{};
+        return false;
+    }
+
     masterKey.key.assign(I.begin(), I.begin() + 32);
     masterKey.chainCode.assign(I.begin() + 32, I.begin() + 64);
     masterKey.depth = 0;
@@ -1761,25 +1993,93 @@ bool BIP32_MasterKeyFromSeed(const std::array<uint8_t, 64>& seed, BIP32ExtendedK
     masterKey.childNumber = 0;
     masterKey.isPrivate = true;
 
-    // Securely wipe the HMAC result
     SecureWipeVector(I);
-
-    // TODO: Verify that the key is valid (not zero and less than secp256k1 curve order)
-    // For now, assume it's valid (extremely unlikely to be invalid)
-
     return true;
 }
 
 bool BIP32_DeriveChild(const BIP32ExtendedKey& parent, uint32_t index, BIP32ExtendedKey& child) {
-    if (!parent.isPrivate && index >= 0x80000000) {
-        // Cannot derive hardened child from public key
+    child = BIP32ExtendedKey{};
+    if (parent.chainCode.size() != 32 || parent.depth == 255) {
         return false;
+    }
+
+    auto* ctx = GetSecp256k1Context();
+    if (ctx == nullptr) {
+        return false;
+    }
+
+    // The HMAC input contains the parent private key for hardened derivation
+    // and I/IL/IR are intermediate key material: zeroize all of them on every
+    // exit path (including early failures) via RAII.
+    std::vector<uint8_t> data;
+    std::vector<uint8_t> I;
+    std::vector<uint8_t> IL;
+    std::vector<uint8_t> IR;
+    ScopedWipe wipe_data(data);
+    ScopedWipe wipe_I(I);
+    ScopedWipe wipe_IL(IL);
+    ScopedWipe wipe_IR(IR);
+
+    // Any failure after the child has been partially populated must leave no
+    // key material behind in the caller's output parameter.
+    auto fail = [&]() -> bool {
+        SecureWipeVector(child.key);
+        SecureWipeVector(child.chainCode);
+        child = BIP32ExtendedKey{};
+        return false;
+    };
+
+    if (parent.isPrivate) {
+        if (parent.key.size() != 32 || !secp256k1_ec_seckey_verify(ctx, parent.key.data())) {
+            return fail();
+        }
+    } else {
+        if (parent.key.size() != 33 || index >= 0x80000000) {
+            return fail();
+        }
+        secp256k1_pubkey parent_pubkey;
+        if (!secp256k1_ec_pubkey_parse(ctx, &parent_pubkey, parent.key.data(), parent.key.size())) {
+            return fail();
+        }
+    }
+
+    uint32_t parent_fingerprint = 0;
+    {
+        secp256k1_pubkey parent_pubkey;
+        if (parent.isPrivate) {
+            if (!secp256k1_ec_pubkey_create(ctx, &parent_pubkey, parent.key.data())) {
+                return fail();
+            }
+        } else if (!secp256k1_ec_pubkey_parse(ctx, &parent_pubkey, parent.key.data(),
+                                              parent.key.size())) {
+            return fail();
+        }
+
+        uint8_t serialized_pubkey[33];
+        size_t serialized_len = sizeof(serialized_pubkey);
+        if (!secp256k1_ec_pubkey_serialize(ctx, serialized_pubkey, &serialized_len, &parent_pubkey,
+                                           SECP256K1_EC_COMPRESSED)) {
+            SecureClear(serialized_pubkey, sizeof(serialized_pubkey));
+            return fail();
+        }
+
+        std::array<uint8_t, 32> sha_hash{};
+        std::array<uint8_t, 20> hash160{};
+        if (!SHA256(serialized_pubkey, serialized_len, sha_hash) ||
+            !RIPEMD160(sha_hash.data(), sha_hash.size(), hash160)) {
+            SecureClear(serialized_pubkey, sizeof(serialized_pubkey));
+            SecureClear(sha_hash.data(), sha_hash.size());
+            return fail();
+        }
+        parent_fingerprint = ReadBE32(hash160.data());
+        SecureClear(serialized_pubkey, sizeof(serialized_pubkey));
+        SecureClear(sha_hash.data(), sha_hash.size());
+        SecureClear(hash160.data(), hash160.size());
     }
 
     const bool hardened = (index >= 0x80000000);
 
     // Prepare data for HMAC-SHA512
-    std::vector<uint8_t> data;
     data.reserve(37);  // Max size: 1 + 32 + 4
 
     if (hardened) {
@@ -1791,19 +2091,23 @@ bool BIP32_DeriveChild(const BIP32ExtendedKey& parent, uint32_t index, BIP32Exte
         if (parent.isPrivate) {
             // Derive public key from private key using secp256k1
             secp256k1_pubkey pubkey;
-            auto* ctx = GetSecp256k1Context();
 
             if (!secp256k1_ec_pubkey_create(ctx, &pubkey, parent.key.data())) {
-                return false;
+                return fail();
             }
 
             // Serialize public key in compressed format (33 bytes)
             uint8_t pubkey_serialized[33];
             size_t pubkey_len = sizeof(pubkey_serialized);
-            secp256k1_ec_pubkey_serialize(ctx, pubkey_serialized, &pubkey_len, &pubkey,
-                                          SECP256K1_EC_COMPRESSED);
+            if (!secp256k1_ec_pubkey_serialize(ctx, pubkey_serialized, &pubkey_len, &pubkey,
+                                               SECP256K1_EC_COMPRESSED) ||
+                pubkey_len != sizeof(pubkey_serialized)) {
+                SecureClear(pubkey_serialized, sizeof(pubkey_serialized));
+                return fail();
+            }
 
             data.insert(data.end(), pubkey_serialized, pubkey_serialized + pubkey_len);
+            SecureClear(pubkey_serialized, sizeof(pubkey_serialized));
         } else {
             // Parent is already public key
             data.insert(data.end(), parent.key.begin(), parent.key.end());
@@ -1816,15 +2120,13 @@ bool BIP32_DeriveChild(const BIP32ExtendedKey& parent, uint32_t index, BIP32Exte
     data.insert(data.end(), index_bytes, index_bytes + 4);
 
     // I = HMAC-SHA512(Key = cpar, Data = data)
-    std::vector<uint8_t> I;
-    if (!HMAC_SHA512(parent.chainCode, data.data(), data.size(), I)) {
-        SecureWipeVector(data);
-        return false;
+    if (!HMAC_SHA512(parent.chainCode, data.data(), data.size(), I) || I.size() != 64) {
+        return fail();
     }
 
     // Split I into IL (32 bytes) and IR (32 bytes)
-    std::vector<uint8_t> IL(I.begin(), I.begin() + 32);
-    std::vector<uint8_t> IR(I.begin() + 32, I.begin() + 64);
+    IL.assign(I.begin(), I.begin() + 32);
+    IR.assign(I.begin() + 32, I.begin() + 64);
 
     // Child chain code = IR
     child.chainCode = IR;
@@ -1832,62 +2134,49 @@ bool BIP32_DeriveChild(const BIP32ExtendedKey& parent, uint32_t index, BIP32Exte
     if (parent.isPrivate) {
         // Child private key = parse256(IL) + kpar (mod n)
         child.key = parent.key;  // Start with parent key
-        auto* ctx = GetSecp256k1Context();
 
         // Add IL to parent private key (mod curve order)
         if (!secp256k1_ec_seckey_tweak_add(ctx, child.key.data(), IL.data())) {
-            SecureWipeVector(data);
-            SecureWipeVector(I);
-            SecureWipeVector(IL);
-            return false;
+            return fail();
         }
         child.isPrivate = true;
     } else {
         // Child public key = point(parse256(IL)) + Kpar
-        auto* ctx = GetSecp256k1Context();
 
         // Parse parent public key
         secp256k1_pubkey parent_pubkey;
         if (!secp256k1_ec_pubkey_parse(ctx, &parent_pubkey, parent.key.data(), parent.key.size())) {
-            SecureWipeVector(data);
-            SecureWipeVector(I);
-            SecureWipeVector(IL);
-            return false;
+            return fail();
         }
 
         // Add IL as tweak to parent public key
         if (!secp256k1_ec_pubkey_tweak_add(ctx, &parent_pubkey, IL.data())) {
-            SecureWipeVector(data);
-            SecureWipeVector(I);
-            SecureWipeVector(IL);
-            return false;
+            return fail();
         }
 
         // Serialize child public key
         uint8_t child_pubkey_serialized[33];
         size_t child_pubkey_len = sizeof(child_pubkey_serialized);
-        secp256k1_ec_pubkey_serialize(ctx, child_pubkey_serialized, &child_pubkey_len,
-                                      &parent_pubkey, SECP256K1_EC_COMPRESSED);
+        if (!secp256k1_ec_pubkey_serialize(ctx, child_pubkey_serialized, &child_pubkey_len,
+                                           &parent_pubkey, SECP256K1_EC_COMPRESSED) ||
+            child_pubkey_len != sizeof(child_pubkey_serialized)) {
+            SecureClear(child_pubkey_serialized, sizeof(child_pubkey_serialized));
+            return fail();
+        }
 
         child.key.assign(child_pubkey_serialized, child_pubkey_serialized + child_pubkey_len);
         child.isPrivate = false;
+        SecureClear(child_pubkey_serialized, sizeof(child_pubkey_serialized));
     }
 
-    child.depth = parent.depth + 1;
+    child.depth = static_cast<uint8_t>(parent.depth + 1);
     child.childNumber = index;
+    child.fingerprint = parent_fingerprint;
 
-    // Compute parent fingerprint (first 4 bytes of parent public key hash)
-    // TODO: Need proper public key serialization
-    std::array<uint8_t, 32> parent_hash;
-    SHA256(parent.key.data(), parent.key.size(), parent_hash);
-    child.fingerprint = ReadBE32(parent_hash.data());
-
-    // Clean up sensitive data
     SecureWipeVector(data);
     SecureWipeVector(I);
     SecureWipeVector(IL);
-
-    // TODO: Verify child key is valid (not zero and less than curve order)
+    SecureWipeVector(IR);
 
     return true;
 }
@@ -1898,39 +2187,45 @@ bool BIP32_DerivePath(const BIP32ExtendedKey& master, const std::string& path,
     if (path.empty() || path[0] != 'm') {
         return false;
     }
+    if (path.size() > 1 && path[1] != '/') {
+        return false;
+    }
 
     derived = master;
 
-    // Skip "m" and parse each level
     size_t pos = 1;
     while (pos < path.size()) {
-        if (path[pos] == '/') {
-            ++pos;
-            continue;
+        if (path[pos] != '/') {
+            return false;
         }
+        ++pos;
 
-        // Parse index number
-        uint32_t index = 0;
-        bool hardened = false;
-
+        const size_t digit_start = pos;
+        uint64_t index = 0;
         while (pos < path.size() && std::isdigit(static_cast<unsigned char>(path[pos]))) {
             index = (index * 10u) + static_cast<uint32_t>(path[pos] - '0');
+            if (index > 0x7FFFFFFFULL) {
+                return false;
+            }
             ++pos;
         }
+        if (pos == digit_start) {
+            return false;
+        }
 
-        // Check for hardened derivation marker
+        bool hardened = false;
         if (pos < path.size() && (path[pos] == '\'' || path[pos] == 'h')) {
             hardened = true;
             ++pos;
         }
 
+        uint32_t child_index = static_cast<uint32_t>(index);
         if (hardened) {
-            index |= 0x80000000;  // Set hardened bit
+            child_index |= 0x80000000;
         }
 
-        // Derive child at this level
         BIP32ExtendedKey child;
-        if (!BIP32_DeriveChild(derived, index, child)) {
+        if (!BIP32_DeriveChild(derived, child_index, child)) {
             return false;
         }
         derived = child;
@@ -1942,25 +2237,25 @@ bool BIP32_DerivePath(const BIP32ExtendedKey& master, const std::string& path,
 // Internal helper for address generation with custom version byte
 static bool BIP32_GetAddressWithVersion(const BIP32ExtendedKey& extKey, std::string& address,
                                         uint8_t version) {
+    address.clear();
     std::vector<uint8_t> pubkey;
 
     if (extKey.isPrivate) {
-        // Derive public key from private key using secp256k1
-        secp256k1_pubkey pubkey_struct;
-        auto* ctx = GetSecp256k1Context();
-
-        if (!secp256k1_ec_pubkey_create(ctx, &pubkey_struct, extKey.key.data())) {
+        if (!DerivePublicKey(extKey.key, pubkey)) {
             return false;
         }
-
-        // Serialize public key in compressed format (33 bytes)
-        uint8_t pubkey_serialized[33];
-        size_t pubkey_len = sizeof(pubkey_serialized);
-        secp256k1_ec_pubkey_serialize(ctx, pubkey_serialized, &pubkey_len, &pubkey_struct,
-                                      SECP256K1_EC_COMPRESSED);
-
-        pubkey.assign(pubkey_serialized, pubkey_serialized + pubkey_len);
     } else {
+        if (extKey.key.size() != 33) {
+            return false;
+        }
+        auto* ctx = GetSecp256k1Context();
+        if (ctx == nullptr) {
+            return false;
+        }
+        secp256k1_pubkey pubkey_struct;
+        if (!secp256k1_ec_pubkey_parse(ctx, &pubkey_struct, extKey.key.data(), extKey.key.size())) {
+            return false;
+        }
         pubkey = extKey.key;
     }
 
@@ -1993,8 +2288,14 @@ bool BIP32_GetBitcoinAddress(const BIP32ExtendedKey& extKey, std::string& addres
 }
 
 bool BIP32_GetWIF(const BIP32ExtendedKey& extKey, std::string& wif, bool testnet) {
-    if (!extKey.isPrivate) {
-        return false;  // Can only export private keys
+    wif.clear();
+    auto* ctx = GetSecp256k1Context();
+    if (ctx == nullptr) {
+        return false;
+    }
+    if (!extKey.isPrivate || extKey.key.size() != 32 ||
+        !secp256k1_ec_seckey_verify(ctx, extKey.key.data())) {
+        return false;
     }
 
     // WIF format:
@@ -2020,11 +2321,15 @@ bool BIP32_GetWIF(const BIP32ExtendedKey& extKey, std::string& wif, bool testnet
 
 bool SignHash(const std::vector<uint8_t>& private_key, const std::array<uint8_t, 32>& hash,
               ECDSASignature& signature) {
+    signature = ECDSASignature{};
     if (private_key.size() != 32) {
         return false;
     }
 
     auto* ctx = GetSecp256k1Context();
+    if (ctx == nullptr) {
+        return false;
+    }
 
     // Create signature
     secp256k1_ecdsa_signature sig;
@@ -2039,6 +2344,7 @@ bool SignHash(const std::vector<uint8_t>& private_key, const std::array<uint8_t,
     uint8_t der[74];  // Maximum DER signature size
     size_t der_len = sizeof(der);
     if (!secp256k1_ecdsa_signature_serialize_der(ctx, der, &der_len, &sig)) {
+        SecureClear(der, sizeof(der));
         return false;
     }
 
@@ -2046,20 +2352,31 @@ bool SignHash(const std::vector<uint8_t>& private_key, const std::array<uint8_t,
 
     // Extract R and S components (compact form)
     uint8_t compact[64];
-    secp256k1_ecdsa_signature_serialize_compact(ctx, compact, &sig);
+    if (!secp256k1_ecdsa_signature_serialize_compact(ctx, compact, &sig)) {
+        signature = ECDSASignature{};
+        SecureClear(der, sizeof(der));
+        SecureClear(compact, sizeof(compact));
+        return false;
+    }
     signature.r.assign(compact, compact + 32);
     signature.s.assign(compact + 32, compact + 64);
 
+    SecureClear(der, sizeof(der));
+    SecureClear(compact, sizeof(compact));
     return true;
 }
 
 bool SignHashRecoverable(const std::vector<uint8_t>& private_key,
                          const std::array<uint8_t, 32>& hash, RecoverableSignature& signature) {
+    signature = RecoverableSignature{};
     if (private_key.size() != 32) {
         return false;
     }
 
     auto* ctx = GetSecp256k1Context();
+    if (ctx == nullptr) {
+        return false;
+    }
 
     // Create recoverable signature
     secp256k1_ecdsa_recoverable_signature sig;
@@ -2070,13 +2387,29 @@ bool SignHashRecoverable(const std::vector<uint8_t>& private_key,
 
     // Serialize to compact format (64 bytes) + recovery id
     uint8_t compact[64];
-    int recid;
-    secp256k1_ecdsa_recoverable_signature_serialize_compact(ctx, compact, &recid, &sig);
+    int recid = 0;
+    if (!secp256k1_ecdsa_recoverable_signature_serialize_compact(ctx, compact, &recid, &sig)) {
+        SecureClear(compact, sizeof(compact));
+        return false;
+    }
+
+    // Ethereum transactions require a low-S signature (EIP-2), and the
+    // recovery id must stay consistent with it. libsecp256k1 already emits
+    // low-S, but normalize defensively: if s > n/2 replace it with n - s.
+    // Negating s negates the recovered point R = (r, y) into (r, -y), so the
+    // y-parity bit of the recovery id flips while the bit selecting
+    // R + j*G is unchanged (-j == j mod 2).
+    uint8_t* s_bytes = compact + 32;
+    if (IsHighS(s_bytes)) {
+        NegateS(s_bytes);
+        recid ^= 1;
+    }
 
     signature.r.assign(compact, compact + 32);
     signature.s.assign(compact + 32, compact + 64);
-    signature.recovery_id = recid;
+    signature.recovery_id = recid & 0x03;
 
+    SecureClear(compact, sizeof(compact));
     return true;
 }
 
@@ -2087,6 +2420,9 @@ bool VerifySignature(const std::vector<uint8_t>& public_key, const std::array<ui
     }
 
     auto* ctx = GetSecp256k1Context();
+    if (ctx == nullptr) {
+        return false;
+    }
 
     // Parse public key
     secp256k1_pubkey pubkey;
@@ -2106,11 +2442,15 @@ bool VerifySignature(const std::vector<uint8_t>& public_key, const std::array<ui
 }
 
 bool DerivePublicKey(const std::vector<uint8_t>& private_key, std::vector<uint8_t>& public_key) {
+    public_key.clear();
     if (private_key.size() != 32) {
         return false;
     }
 
     secp256k1_context* ctx = GetSecp256k1Context();
+    if (ctx == nullptr) {
+        return false;
+    }
 
     // Create public key from private key
     secp256k1_pubkey pubkey;
@@ -2121,8 +2461,12 @@ bool DerivePublicKey(const std::vector<uint8_t>& private_key, std::vector<uint8_
     // Serialize public key (compressed format)
     unsigned char pubkey_serialized[33];
     size_t pubkey_len = 33;
-    secp256k1_ec_pubkey_serialize(ctx, pubkey_serialized, &pubkey_len, &pubkey,
-                                  SECP256K1_EC_COMPRESSED);
+    if (!secp256k1_ec_pubkey_serialize(ctx, pubkey_serialized, &pubkey_len, &pubkey,
+                                       SECP256K1_EC_COMPRESSED) ||
+        pubkey_len != sizeof(pubkey_serialized)) {
+        SecureClear(pubkey_serialized, sizeof(pubkey_serialized));
+        return false;
+    }
 
     // Copy to output vector
     public_key.assign(pubkey_serialized, pubkey_serialized + pubkey_len);
@@ -2133,14 +2477,33 @@ bool DerivePublicKey(const std::vector<uint8_t>& private_key, std::vector<uint8_
 // === Bitcoin Transaction Helper Functions ===
 
 // Helper: Convert hex string to bytes
-static std::vector<uint8_t> HexToBytes(const std::string& hex) {
-    std::vector<uint8_t> bytes;
-    for (size_t i = 0; i < hex.length(); i += 2) {
-        std::string byte_str = hex.substr(i, 2);
-        uint8_t byte = static_cast<uint8_t>(std::strtoul(byte_str.c_str(), nullptr, 16));
-        bytes.push_back(byte);
+static bool HexToBytes(const std::string& hex, std::vector<uint8_t>& bytes) {
+    bytes.clear();
+    if (hex.size() % 2 != 0) {
+        return false;
     }
-    return bytes;
+
+    auto hex_value = [](char c) -> int {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+        return -1;
+    };
+
+    bytes.reserve(hex.size() / 2);
+    for (size_t i = 0; i < hex.size(); i += 2) {
+        const int high = hex_value(hex[i]);
+        const int low = hex_value(hex[i + 1]);
+        if (high < 0 || low < 0) {
+            SecureWipeVector(bytes);
+            return false;
+        }
+        bytes.push_back(static_cast<uint8_t>((high << 4) | low));
+    }
+    return true;
 }
 
 // Helper: Convert bytes to hex string
@@ -2238,7 +2601,10 @@ bool CreateTransactionSigHash(const BitcoinTransaction& tx, size_t input_index,
         const auto& input = tx.inputs[i];
 
         // Previous output (txid + vout)
-        std::vector<uint8_t> txid_bytes = HexToBytes(input.txid);
+        std::vector<uint8_t> txid_bytes;
+        if (!HexToBytes(input.txid, txid_bytes) || txid_bytes.size() != 32) {
+            return false;
+        }
         std::reverse(txid_bytes.begin(), txid_bytes.end());  // Reverse for little-endian
         serialized.insert(serialized.end(), txid_bytes.begin(), txid_bytes.end());
         WriteUInt32LE(serialized, input.vout);
@@ -2246,7 +2612,10 @@ bool CreateTransactionSigHash(const BitcoinTransaction& tx, size_t input_index,
         // Script
         if (i == input_index) {
             // For the input being signed, use prev_script_pubkey
-            std::vector<uint8_t> script_bytes = HexToBytes(prev_script_pubkey);
+            std::vector<uint8_t> script_bytes;
+            if (!HexToBytes(prev_script_pubkey, script_bytes)) {
+                return false;
+            }
             WriteVarInt(serialized, script_bytes.size());
             serialized.insert(serialized.end(), script_bytes.begin(), script_bytes.end());
         } else {
@@ -2264,7 +2633,10 @@ bool CreateTransactionSigHash(const BitcoinTransaction& tx, size_t input_index,
     // Outputs
     for (const auto& output : tx.outputs) {
         WriteUInt64LE(serialized, output.amount);
-        std::vector<uint8_t> script_bytes = HexToBytes(output.script_pubkey);
+        std::vector<uint8_t> script_bytes;
+        if (!HexToBytes(output.script_pubkey, script_bytes)) {
+            return false;
+        }
         WriteVarInt(serialized, script_bytes.size());
         serialized.insert(serialized.end(), script_bytes.begin(), script_bytes.end());
     }
@@ -2339,13 +2711,19 @@ bool SerializeTransaction(const BitcoinTransaction& tx, std::string& raw_hex) {
     // Inputs
     for (const auto& input : tx.inputs) {
         // Previous output (txid + vout)
-        std::vector<uint8_t> txid_bytes = HexToBytes(input.txid);
+        std::vector<uint8_t> txid_bytes;
+        if (!HexToBytes(input.txid, txid_bytes) || txid_bytes.size() != 32) {
+            return false;
+        }
         std::reverse(txid_bytes.begin(), txid_bytes.end());  // Reverse for little-endian
         serialized.insert(serialized.end(), txid_bytes.begin(), txid_bytes.end());
         WriteUInt32LE(serialized, input.vout);
 
         // Script
-        std::vector<uint8_t> script_bytes = HexToBytes(input.script_sig);
+        std::vector<uint8_t> script_bytes;
+        if (!HexToBytes(input.script_sig, script_bytes)) {
+            return false;
+        }
         WriteVarInt(serialized, script_bytes.size());
         serialized.insert(serialized.end(), script_bytes.begin(), script_bytes.end());
 
@@ -2359,7 +2737,10 @@ bool SerializeTransaction(const BitcoinTransaction& tx, std::string& raw_hex) {
     // Outputs
     for (const auto& output : tx.outputs) {
         WriteUInt64LE(serialized, output.amount);
-        std::vector<uint8_t> script_bytes = HexToBytes(output.script_pubkey);
+        std::vector<uint8_t> script_bytes;
+        if (!HexToBytes(output.script_pubkey, script_bytes)) {
+            return false;
+        }
         WriteVarInt(serialized, script_bytes.size());
         serialized.insert(serialized.end(), script_bytes.begin(), script_bytes.end());
     }
@@ -2372,7 +2753,11 @@ bool SerializeTransaction(const BitcoinTransaction& tx, std::string& raw_hex) {
 }
 
 bool CalculateTransactionID(const std::string& raw_hex, std::string& txid) {
-    std::vector<uint8_t> raw_bytes = HexToBytes(raw_hex);
+    txid.clear();
+    std::vector<uint8_t> raw_bytes;
+    if (!HexToBytes(raw_hex, raw_bytes) || raw_bytes.empty()) {
+        return false;
+    }
 
     // Double SHA256
     std::array<uint8_t, 32> hash1, hash2;
@@ -2646,6 +3031,12 @@ bool EIP55_ValidateChecksumAddress(const std::string& address) {
         return false;
     }
 
+    for (char c : addr) {
+        if (!std::isxdigit(static_cast<unsigned char>(c))) {
+            return false;
+        }
+    }
+
     // Check if all lowercase or all uppercase (valid but unchecksummed)
     bool all_lower = true;
     bool all_upper = true;
@@ -2689,40 +3080,37 @@ bool BIP32_GetEthereumAddress(const BIP32ExtendedKey& extKey, std::string& addre
     std::vector<uint8_t> pubkey;
 
     if (extKey.isPrivate) {
-        // Derive public key from private key using secp256k1
-        secp256k1_pubkey pubkey_struct;
-        auto* ctx = GetSecp256k1Context();
+        if (extKey.key.size() != 32) {
+            return false;
+        }
+    } else if (extKey.key.size() != 33 && extKey.key.size() != 65) {
+        return false;
+    }
 
+    auto* ctx = GetSecp256k1Context();
+    if (ctx == nullptr) {
+        return false;
+    }
+    secp256k1_pubkey pubkey_struct;
+    if (extKey.isPrivate) {
         if (!secp256k1_ec_pubkey_create(ctx, &pubkey_struct, extKey.key.data())) {
             return false;
         }
-
-        // Serialize public key in UNCOMPRESSED format (65 bytes: 0x04 + x + y)
-        uint8_t pubkey_serialized[65];
-        size_t pubkey_len = sizeof(pubkey_serialized);
-        secp256k1_ec_pubkey_serialize(ctx, pubkey_serialized, &pubkey_len, &pubkey_struct,
-                                      SECP256K1_EC_UNCOMPRESSED);
-
-        // Ethereum uses only the x and y coordinates (skip the 0x04 prefix)
-        pubkey.assign(pubkey_serialized + 1, pubkey_serialized + 65);
-    } else {
-        // If already public key, need to convert to uncompressed format
-        auto* ctx = GetSecp256k1Context();
-        secp256k1_pubkey pubkey_struct;
-
-        if (!secp256k1_ec_pubkey_parse(ctx, &pubkey_struct, extKey.key.data(), extKey.key.size())) {
-            return false;
-        }
-
-        // Serialize to uncompressed format
-        uint8_t pubkey_serialized[65];
-        size_t pubkey_len = sizeof(pubkey_serialized);
-        secp256k1_ec_pubkey_serialize(ctx, pubkey_serialized, &pubkey_len, &pubkey_struct,
-                                      SECP256K1_EC_UNCOMPRESSED);
-
-        // Skip the 0x04 prefix
-        pubkey.assign(pubkey_serialized + 1, pubkey_serialized + 65);
+    } else if (!secp256k1_ec_pubkey_parse(ctx, &pubkey_struct, extKey.key.data(),
+                                          extKey.key.size())) {
+        return false;
     }
+
+    uint8_t pubkey_serialized[65];
+    size_t pubkey_len = sizeof(pubkey_serialized);
+    if (!secp256k1_ec_pubkey_serialize(ctx, pubkey_serialized, &pubkey_len, &pubkey_struct,
+                                       SECP256K1_EC_UNCOMPRESSED) ||
+        pubkey_len != 65) {
+        SecureClear(pubkey_serialized, sizeof(pubkey_serialized));
+        return false;
+    }
+
+    pubkey.assign(pubkey_serialized + 1, pubkey_serialized + 65);
 
     // Keccak256 hash of public key (64 bytes)
     std::array<uint8_t, 32> hash;
@@ -2970,61 +3358,51 @@ bool IsValidAddressFormat(const std::string& address, ChainType chain) {
         // Validate EIP-55 checksum if address has mixed case
         return EIP55_ValidateChecksumAddress(address);
     } else if (IsBitcoinChain(chain)) {
-        // Bitcoin-like address validation
-        if (address.empty()) {
+        if (address.empty() || address.size() > 90) {
+            return false;
+        }
+        for (char c : address) {
+            if (std::isspace(static_cast<unsigned char>(c))) {
+                return false;
+            }
+        }
+
+        const bool litecoin = chain == ChainType::LITECOIN || chain == ChainType::LITECOIN_TESTNET;
+        const bool testnet = chain == ChainType::BITCOIN_TESTNET ||
+                             chain == ChainType::BITCOIN_SEGWIT_TESTNET ||
+                             chain == ChainType::LITECOIN_TESTNET;
+
+        const std::string segwit_hrp =
+            litecoin ? (testnet ? "tltc" : "ltc") : (testnet ? "tb" : "bc");
+        const std::string segwit_prefix = segwit_hrp + "1";
+
+        if (address.size() >= segwit_prefix.size() &&
+            address.compare(0, segwit_prefix.size(), segwit_prefix) == 0) {
+            std::string hrp;
+            int witness_version = -1;
+            std::vector<uint8_t> witness_program;
+            if (!Bech32_Decode(address, hrp, witness_version, witness_program)) {
+                return false;
+            }
+            return hrp == segwit_hrp;
+        }
+
+        std::vector<uint8_t> payload;
+        if (!DecodeBase58Check(address, payload) || payload.size() != 21) {
             return false;
         }
 
-        // Check for Bech32 (SegWit) addresses - they are longer (up to 90 chars, typically 42-62)
-        bool isSegWit = (address.substr(0, 3) == "bc1" || address.substr(0, 4) == "ltc1" ||
-                         address.substr(0, 3) == "tb1" || address.substr(0, 4) == "tltc");
-
-        if (isSegWit) {
-            if (address.size() < 42 || address.size() > 90) {
-                return false;
+        const uint8_t version = payload[0];
+        if (litecoin) {
+            if (testnet) {
+                return version == 0x6F || version == 0x3A || version == 0xC4;
             }
-        } else {
-            // Standard Base58Check addresses are typically 26-35 characters
-            if (address.size() < 26 || address.size() > 35) {
-                return false;
-            }
+            return version == 0x30 || version == 0x32 || version == 0x05;
         }
-
-        // Bitcoin addresses typically start with 1, 3, or bc1 (mainnet) or m, n, 2, tb1 (testnet)
-        char first = address[0];
-        if (chain == ChainType::BITCOIN || chain == ChainType::BITCOIN_SEGWIT) {
-            if (first != '1' && first != '3' && address.substr(0, 3) != "bc1") {
-                return false;
-            }
-        } else if (chain == ChainType::BITCOIN_TESTNET ||
-                   chain == ChainType::BITCOIN_SEGWIT_TESTNET) {
-            if (first != 'm' && first != 'n' && first != '2' && address.substr(0, 3) != "tb1") {
-                return false;
-            }
-        } else if (chain == ChainType::LITECOIN) {
-            if (first != 'L' && first != 'M' && first != '3' && address.substr(0, 4) != "ltc1") {
-                return false;
-            }
-        } else if (chain == ChainType::LITECOIN_TESTNET) {
-            if (first != 'm' && first != 'n' && first != '2' && first != 'Q' &&
-                address.substr(0, 4) != "tltc") {
-                return false;
-            }
+        if (testnet) {
+            return version == 0x6F || version == 0xC4;
         }
-
-        // Check for valid Base58 characters (no 0, O, I, l)
-        // Only apply to non-SegWit addresses (SegWit uses Bech32)
-        if (!isSegWit) {
-            const std::string base58_chars =
-                "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-            for (char c : address) {
-                if (base58_chars.find(c) == std::string::npos) {
-                    return false;
-                }
-            }
-        }
-
-        return true;
+        return version == 0x00 || version == 0x05;
     }
 
     return false;
@@ -3077,54 +3455,40 @@ std::optional<ChainType> DetectAddressChain(const std::string& address) {
 
 bool HMAC_SHA1(const std::vector<uint8_t>& key, const uint8_t* data, size_t data_len,
                std::vector<uint8_t>& out) {
+    out.clear();
+    if (key.size() > static_cast<size_t>(INT_MAX) || data_len > static_cast<size_t>(INT_MAX) ||
+        (data_len > 0 && data == nullptr)) {
+        return false;
+    }
 #ifdef _WIN32
-    BCRYPT_ALG_HANDLE hAlg = nullptr;
-    NTSTATUS status = BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA1_ALGORITHM, nullptr,
-                                                  BCRYPT_ALG_HANDLE_HMAC_FLAG);
-    if (!BCRYPT_SUCCESS(status))
-        return false;
-
-    // SHA1 produces 20 bytes
-    out.resize(20);
-    BCRYPT_HASH_HANDLE hHash = nullptr;
-    std::vector<uint8_t> mutable_key = key;
-    status =
-        BCryptCreateHash(hAlg, &hHash, nullptr, 0, reinterpret_cast<PUCHAR>(mutable_key.data()),
-                         static_cast<ULONG>(mutable_key.size()), 0);
-    if (!BCRYPT_SUCCESS(status)) {
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
-    }
-
-    std::vector<uint8_t> mutable_data = ToMutableBuffer(data, data_len);
-    status = BCryptHashData(
-        hHash, mutable_data.empty() ? nullptr : reinterpret_cast<PUCHAR>(mutable_data.data()),
-        static_cast<ULONG>(data_len), 0);
-    if (!BCRYPT_SUCCESS(status)) {
-        BCryptDestroyHash(hHash);
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
-    }
-
-    status = BCryptFinishHash(hHash, out.data(), static_cast<ULONG>(out.size()), 0);
-    BCryptDestroyHash(hHash);
-    BCryptCloseAlgorithmProvider(hAlg, 0);
-    return BCRYPT_SUCCESS(status);
+    return BCryptHmac(BCRYPT_SHA1_ALGORITHM, 20, key.data(), key.size(), data, data_len, out);
 #else
-    out.resize(20);
-    unsigned int outLen = 0;
-    const int dataLength = static_cast<int>(data_len);
-    if (!HMAC(EVP_sha1(), key.data(), static_cast<int>(key.size()), data, dataLength, out.data(),
-              &outLen)) {
+    static const uint8_t empty_input = 0;
+    const uint8_t* input = data_len > 0 ? data : &empty_input;
+    std::array<uint8_t, EVP_MAX_MD_SIZE> digest{};
+    unsigned int out_len = 0;
+    if (HMAC(EVP_sha1(), key.empty() ? nullptr : key.data(), static_cast<int>(key.size()), input,
+             static_cast<int>(data_len), digest.data(), &out_len) == nullptr ||
+        out_len != 20) {
+        SecureClear(digest.data(), digest.size());
         return false;
     }
+    out.assign(digest.data(), digest.data() + out_len);
+    SecureClear(digest.data(), digest.size());
     return true;
 #endif
 }
 
 bool GenerateTOTPSecret(std::vector<uint8_t>& secret, size_t length) {
+    if (length < 16) {
+        length = 20;
+    }
     secret.resize(length);
-    return RandBytes(secret.data(), length);
+    if (!RandBytes(secret.data(), secret.size())) {
+        SecureWipeVector(secret);
+        return false;
+    }
+    return true;
 }
 
 // Base32 alphabet (RFC 4648)
@@ -3137,7 +3501,7 @@ std::string Base32Encode(const std::vector<uint8_t>& data) {
     std::string result;
     result.reserve((data.size() * 8 + 4) / 5);
 
-    int buffer = 0;
+    uint32_t buffer = 0;
     int bitsLeft = 0;
 
     for (uint8_t byte : data) {
@@ -3163,36 +3527,61 @@ std::string Base32Encode(const std::vector<uint8_t>& data) {
 
 std::vector<uint8_t> Base32Decode(const std::string& encoded) {
     std::vector<uint8_t> result;
-    if (encoded.empty())
+    if (encoded.empty() || encoded.size() > 1024)
         return result;
 
-    int buffer = 0;
+    size_t data_end = encoded.size();
+    while (data_end > 0 && encoded[data_end - 1] == '=') {
+        --data_end;
+    }
+    const size_t padding = encoded.size() - data_end;
+
+    const size_t rem = data_end % 8;
+    if (rem == 1 || rem == 3 || rem == 6) {
+        return result;
+    }
+    if (padding != 0) {
+        const size_t expected_padding = (8 - rem) % 8;
+        if (encoded.size() % 8 != 0 || padding != expected_padding) {
+            return result;
+        }
+    }
+
+    uint32_t buffer = 0;
     int bitsLeft = 0;
 
-    for (char c : encoded) {
-        if (c == '=' || c == ' ')
-            continue;  // Skip padding and spaces
-
-        // Find character in alphabet
+    for (size_t i = 0; i < data_end; ++i) {
+        char c = encoded[i];
         int value = -1;
         if (c >= 'A' && c <= 'Z') {
             value = c - 'A';
         } else if (c >= 'a' && c <= 'z') {
-            value = c - 'a';  // Case insensitive
+            value = c - 'a';
         } else if (c >= '2' && c <= '7') {
             value = c - '2' + 26;
         }
 
-        if (value < 0)
-            continue;  // Invalid character
+        if (value < 0) {
+            SecureWipeVector(result);
+            return std::vector<uint8_t>();
+        }
 
-        buffer = (buffer << 5) | value;
+        buffer = (buffer << 5) | static_cast<uint32_t>(value);
         bitsLeft += 5;
 
         if (bitsLeft >= 8) {
             bitsLeft -= 8;
             result.push_back(static_cast<uint8_t>((buffer >> bitsLeft) & 0xFF));
         }
+    }
+
+    if (bitsLeft >= 5) {
+        SecureWipeVector(result);
+        return std::vector<uint8_t>();
+    }
+    if (bitsLeft > 0 && (buffer & ((1u << bitsLeft) - 1)) != 0) {
+        SecureWipeVector(result);
+        return std::vector<uint8_t>();
     }
 
     return result;
@@ -3267,6 +3656,22 @@ std::string Bech32_Encode(const std::string& hrp, int witness_version,
     if (witness_version < 0 || witness_version > 16) {
         return "";
     }
+    if (witness_version == 0) {
+        if (witness_program.size() != 20 && witness_program.size() != 32) {
+            return "";
+        }
+    } else if (witness_program.size() < 2 || witness_program.size() > 40) {
+        return "";
+    }
+
+    if (hrp.empty() || hrp.size() > 83) {
+        return "";
+    }
+    for (char c : hrp) {
+        if (c < 33 || c > 126 || (c >= 'A' && c <= 'Z')) {
+            return "";
+        }
+    }
 
     std::vector<uint8_t> data;
     data.push_back(static_cast<uint8_t>(witness_version));
@@ -3292,11 +3697,22 @@ std::string Bech32_Encode(const std::string& hrp, int witness_version,
     for (int i = 0; i < 6; ++i) {
         ret += Bech32::CHARSET[(mod >> (5 * (5 - i))) & 31];
     }
+    if (ret.size() > 90) {
+        return "";
+    }
     return ret;
 }
 
 bool Bech32_Decode(const std::string& address, std::string& hrp, int& witness_version,
                    std::vector<uint8_t>& witness_program) {
+    hrp.clear();
+    witness_version = -1;
+    witness_program.clear();
+
+    if (address.size() > 90) {
+        return false;
+    }
+
     size_t pos = address.rfind('1');
     if (pos == std::string::npos || pos == 0 || pos + 7 > address.size()) {
         return false;
@@ -3369,6 +3785,7 @@ bool BIP84_DeriveAddressKey(const BIP32ExtendedKey& master, uint32_t account, bo
 }
 
 bool BIP32_GetSegWitAddress(const BIP32ExtendedKey& extKey, std::string& address, bool testnet) {
+    address.clear();
     std::vector<uint8_t> pubkey;
 
     if (extKey.isPrivate) {
@@ -3376,6 +3793,17 @@ bool BIP32_GetSegWitAddress(const BIP32ExtendedKey& extKey, std::string& address
             return false;
         }
     } else {
+        if (extKey.key.size() != 33) {
+            return false;
+        }
+        auto* ctx = GetSecp256k1Context();
+        if (ctx == nullptr) {
+            return false;
+        }
+        secp256k1_pubkey pubkey_struct;
+        if (!secp256k1_ec_pubkey_parse(ctx, &pubkey_struct, extKey.key.data(), extKey.key.size())) {
+            return false;
+        }
         pubkey = extKey.key;
     }
 
@@ -3439,50 +3867,54 @@ bool CreateSegWitSigHash(const BitcoinTransaction& tx, size_t input_index,
     // 2. hashPrevouts
     std::vector<uint8_t> prevouts_raw;
     for (const auto& input : tx.inputs) {
-        std::vector<uint8_t> txid_bytes = HexToBytes(input.txid);
+        std::vector<uint8_t> txid_bytes;
+        if (!HexToBytes(input.txid, txid_bytes) || txid_bytes.size() != 32) {
+            return false;
+        }
         std::reverse(txid_bytes.begin(), txid_bytes.end());
         prevouts_raw.insert(prevouts_raw.end(), txid_bytes.begin(), txid_bytes.end());
-        prevouts_raw.push_back(input.vout & 0xFF);
-        prevouts_raw.push_back((input.vout >> 8) & 0xFF);
-        prevouts_raw.push_back((input.vout >> 16) & 0xFF);
-        prevouts_raw.push_back((input.vout >> 24) & 0xFF);
+        WriteUInt32LE(prevouts_raw, input.vout);
     }
     std::array<uint8_t, 32> hashPrevouts;
     std::array<uint8_t, 32> mid_hash;
-    SHA256(prevouts_raw.data(), prevouts_raw.size(), mid_hash);
-    SHA256(mid_hash.data(), mid_hash.size(), hashPrevouts);
+    if (!SHA256(prevouts_raw.data(), prevouts_raw.size(), mid_hash) ||
+        !SHA256(mid_hash.data(), mid_hash.size(), hashPrevouts)) {
+        return false;
+    }
     data.insert(data.end(), hashPrevouts.begin(), hashPrevouts.end());
 
     // 3. hashSequence
     std::vector<uint8_t> sequences_raw;
     for (const auto& input : tx.inputs) {
-        sequences_raw.push_back(input.sequence & 0xFF);
-        sequences_raw.push_back((input.sequence >> 8) & 0xFF);
-        sequences_raw.push_back((input.sequence >> 16) & 0xFF);
-        sequences_raw.push_back((input.sequence >> 24) & 0xFF);
+        WriteUInt32LE(sequences_raw, input.sequence);
     }
     std::array<uint8_t, 32> hashSequence;
-    SHA256(sequences_raw.data(), sequences_raw.size(), mid_hash);
-    SHA256(mid_hash.data(), mid_hash.size(), hashSequence);
+    if (!SHA256(sequences_raw.data(), sequences_raw.size(), mid_hash) ||
+        !SHA256(mid_hash.data(), mid_hash.size(), hashSequence)) {
+        return false;
+    }
     data.insert(data.end(), hashSequence.begin(), hashSequence.end());
 
     // 4. outpoint
     const auto& current_input = tx.inputs[input_index];
-    std::vector<uint8_t> txid_bytes = HexToBytes(current_input.txid);
+    std::vector<uint8_t> txid_bytes;
+    if (!HexToBytes(current_input.txid, txid_bytes) || txid_bytes.size() != 32) {
+        return false;
+    }
     std::reverse(txid_bytes.begin(), txid_bytes.end());
     data.insert(data.end(), txid_bytes.begin(), txid_bytes.end());
-    data.push_back(current_input.vout & 0xFF);
-    data.push_back((current_input.vout >> 8) & 0xFF);
-    data.push_back((current_input.vout >> 16) & 0xFF);
-    data.push_back((current_input.vout >> 24) & 0xFF);
+    WriteUInt32LE(data, current_input.vout);
 
     // 5. scriptCode
     // For P2WPKH, scriptCode is 0x1976a914<hash160>88ac
-    std::vector<uint8_t> script_pubkey_bytes = HexToBytes(prev_script_pubkey);
+    std::vector<uint8_t> script_pubkey_bytes;
+    if (!HexToBytes(prev_script_pubkey, script_pubkey_bytes)) {
+        return false;
+    }
     if (script_pubkey_bytes.size() == 22 && script_pubkey_bytes[0] == 0x00 &&
         script_pubkey_bytes[1] == 0x14) {
         // It's a P2WPKH output
-        data.push_back(0x19);
+        WriteVarInt(data, 25);
         data.push_back(0x76);
         data.push_back(0xa9);
         data.push_back(0x14);
@@ -3491,7 +3923,7 @@ bool CreateSegWitSigHash(const BitcoinTransaction& tx, size_t input_index,
         data.push_back(0xac);
     } else {
         // Fallback or generic handling
-        data.push_back(static_cast<uint8_t>(script_pubkey_bytes.size()));
+        WriteVarInt(data, script_pubkey_bytes.size());
         data.insert(data.end(), script_pubkey_bytes.begin(), script_pubkey_bytes.end());
     }
 
@@ -3514,13 +3946,18 @@ bool CreateSegWitSigHash(const BitcoinTransaction& tx, size_t input_index,
             outputs_raw.push_back((output.amount >> (8 * i)) & 0xFF);
         }
         // scriptPubKey
-        std::vector<uint8_t> spk = HexToBytes(output.script_pubkey);
-        outputs_raw.push_back(static_cast<uint8_t>(spk.size()));
+        std::vector<uint8_t> spk;
+        if (!HexToBytes(output.script_pubkey, spk)) {
+            return false;
+        }
+        WriteVarInt(outputs_raw, spk.size());
         outputs_raw.insert(outputs_raw.end(), spk.begin(), spk.end());
     }
     std::array<uint8_t, 32> hashOutputs;
-    SHA256(outputs_raw.data(), outputs_raw.size(), mid_hash);
-    SHA256(mid_hash.data(), mid_hash.size(), hashOutputs);
+    if (!SHA256(outputs_raw.data(), outputs_raw.size(), mid_hash) ||
+        !SHA256(mid_hash.data(), mid_hash.size(), hashOutputs)) {
+        return false;
+    }
     data.insert(data.end(), hashOutputs.begin(), hashOutputs.end());
 
     // 9. nLocktime
@@ -3536,71 +3973,83 @@ bool CreateSegWitSigHash(const BitcoinTransaction& tx, size_t input_index,
     data.push_back(0x00);
 
     // Final double SHA256
-    SHA256(data.data(), data.size(), mid_hash);
-    SHA256(mid_hash.data(), mid_hash.size(), sighash);
+    if (!SHA256(data.data(), data.size(), mid_hash) ||
+        !SHA256(mid_hash.data(), mid_hash.size(), sighash)) {
+        return false;
+    }
 
     return true;
 }
 
 std::string GenerateTOTP(const std::vector<uint8_t>& secret, uint64_t timestamp, uint32_t timestep,
                          uint32_t digits) {
-    // Use current time if timestamp not specified
+    static const uint32_t kPowersOfTen[] = {1,      10,      100,      1000,     10000,
+                                            100000, 1000000, 10000000, 100000000};
+    if (secret.empty() || timestep == 0 || digits < 6 || digits > 8) {
+        return "";
+    }
+
     if (timestamp == 0) {
         timestamp = static_cast<uint64_t>(std::time(nullptr));
     }
 
-    // Calculate time counter (number of time steps since Unix epoch)
     uint64_t counter = timestamp / timestep;
 
-    // Convert counter to big-endian bytes
-    uint8_t counterBytes[8];
-    for (int i = 7; i >= 0; i--) {
-        counterBytes[i] = static_cast<uint8_t>(counter & 0xFF);
+    uint8_t counter_bytes[8];
+    for (int i = 7; i >= 0; --i) {
+        counter_bytes[i] = static_cast<uint8_t>(counter & 0xFF);
         counter >>= 8;
     }
 
-    // Calculate HMAC-SHA1
-    std::vector<uint8_t> hmacResult;
-    if (!HMAC_SHA1(secret, counterBytes, 8, hmacResult)) {
+    std::vector<uint8_t> hmac_result;
+    if (!HMAC_SHA1(secret, counter_bytes, sizeof(counter_bytes), hmac_result) ||
+        hmac_result.size() != 20) {
+        SecureWipeVector(hmac_result);
         return "";
     }
 
-    // Dynamic truncation (RFC 4226)
-    const size_t offset = static_cast<size_t>(hmacResult[19] & 0x0Fu);
-    uint32_t binary = (static_cast<uint32_t>(hmacResult[offset] & 0x7Fu) << 24) |
-                      (static_cast<uint32_t>(hmacResult[offset + 1] & 0xFFu) << 16) |
-                      (static_cast<uint32_t>(hmacResult[offset + 2] & 0xFFu) << 8) |
-                      static_cast<uint32_t>(hmacResult[offset + 3] & 0xFFu);
+    const size_t offset = static_cast<size_t>(hmac_result[19] & 0x0Fu);
+    uint32_t binary = (static_cast<uint32_t>(hmac_result[offset] & 0x7Fu) << 24) |
+                      (static_cast<uint32_t>(hmac_result[offset + 1] & 0xFFu) << 16) |
+                      (static_cast<uint32_t>(hmac_result[offset + 2] & 0xFFu) << 8) |
+                      static_cast<uint32_t>(hmac_result[offset + 3] & 0xFFu);
+    SecureWipeVector(hmac_result);
 
-    // Generate OTP of specified digits
-    uint32_t otp = binary % static_cast<uint32_t>(std::pow(10, digits));
+    const uint32_t otp = binary % kPowersOfTen[digits];
 
-    // Format with leading zeros
     std::ostringstream oss;
-    oss << std::setw(digits) << std::setfill('0') << otp;
+    oss << std::setw(static_cast<int>(digits)) << std::setfill('0') << otp;
     return oss.str();
 }
 
 bool VerifyTOTP(const std::vector<uint8_t>& secret, const std::string& code, uint32_t window,
                 uint32_t timestep, uint32_t digits) {
-    uint64_t currentTime = static_cast<uint64_t>(std::time(nullptr));
+    if (secret.empty() || code.size() != digits || timestep == 0) {
+        return false;
+    }
+    for (char c : code) {
+        if (!std::isdigit(static_cast<unsigned char>(c))) {
+            return false;
+        }
+    }
 
-    // Check codes within the time window
-    for (int i = -static_cast<int>(window); i <= static_cast<int>(window); ++i) {
-        const int64_t timeOffset = static_cast<int64_t>(i) * static_cast<int64_t>(timestep);
-        const uint64_t checkTime = timeOffset < 0 ? currentTime - static_cast<uint64_t>(-timeOffset)
-                                                  : currentTime + static_cast<uint64_t>(timeOffset);
-        std::string expectedCode = GenerateTOTP(secret, checkTime, timestep, digits);
+    const uint64_t current_time = static_cast<uint64_t>(std::time(nullptr));
 
-        // Constant-time comparison to prevent timing attacks
-        if (code.length() == expectedCode.length()) {
-            bool match = true;
-            for (size_t j = 0; j < code.length(); j++) {
-                if (code[j] != expectedCode[j])
-                    match = false;
+    for (int64_t i = -static_cast<int64_t>(window); i <= static_cast<int64_t>(window); ++i) {
+        const int64_t time_offset = i * static_cast<int64_t>(timestep);
+        const uint64_t check_time = time_offset < 0
+                                        ? current_time - static_cast<uint64_t>(-time_offset)
+                                        : current_time + static_cast<uint64_t>(time_offset);
+        std::string expected_code = GenerateTOTP(secret, check_time, timestep, digits);
+
+        if (code.size() == expected_code.size()) {
+            volatile unsigned char diff = 0;
+            for (size_t j = 0; j < code.size(); ++j) {
+                diff = static_cast<unsigned char>(diff | (code[j] ^ expected_code[j]));
             }
-            if (match)
+            if (diff == 0) {
                 return true;
+            }
         }
     }
 
@@ -3618,9 +4067,8 @@ std::string GenerateTOTPUri(const std::string& secret_base32, const std::string&
 // === Secure Random String Generation ===
 std::string GenerateSecureRandomString(size_t byteLength) {
     std::vector<uint8_t> buffer(byteLength);
-    if (!RandBytes(buffer.data(), buffer.size())) {
-        // In a real application, you might want to throw an exception here
-        // or have a more robust error handling mechanism.
+    ScopedWipe wipe(buffer);
+    if (buffer.empty() || !RandBytes(buffer.data(), buffer.size())) {
         return "";
     }
 

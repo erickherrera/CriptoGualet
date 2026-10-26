@@ -1250,7 +1250,23 @@ void QtSettingsUI::update2FAStatus() {
         return;
     }
 
-    bool isEnabled = Auth::IsTwoFactorEnabled(g_currentUser);
+    const Auth::TwoFactorStatus status = Auth::GetTwoFactorStatus(g_currentUser);
+
+    if (status == Auth::TwoFactorStatus::ERROR_STATUS) {
+        if (m_2FAStatusLabel) {
+            m_2FAStatusLabel->setText("Unable to determine two-factor authentication status.");
+            m_2FAStatusLabel->setProperty("status", "error");
+            m_2FAStatusLabel->style()->unpolish(m_2FAStatusLabel);
+            m_2FAStatusLabel->style()->polish(m_2FAStatusLabel);
+        }
+        if (m_enable2FAButton)
+            m_enable2FAButton->hide();
+        if (m_disable2FAButton)
+            m_disable2FAButton->hide();
+        return;
+    }
+
+    const bool isEnabled = status == Auth::TwoFactorStatus::ENABLED;
 
     if (isEnabled) {
         if (m_2FAStatusLabel) {
@@ -1761,22 +1777,21 @@ void QtSettingsUI::onEnable2FAClicked() {
                 return;
             }
 
-            // Verify and enable 2FA
+            // Verify and enable 2FA. The plaintext backup codes are returned only once.
+            std::vector<std::string> backupCodes;
             Auth::AuthResponse confirmResult =
-                Auth::ConfirmTwoFactorSetup(g_currentUser, code.toStdString());
+                Auth::ConfirmTwoFactorSetup(g_currentUser, code.toStdString(), &backupCodes);
 
             if (confirmResult.success()) {
-                // Show backup codes
-                Auth::BackupCodesResult backupCodes =
-                    Auth::GetBackupCodes(g_currentUser, password.toStdString());
-
                 QString backupMessage = "Two-factor authentication has been enabled!\n\n";
-                if (backupCodes.success && !backupCodes.codes.empty()) {
+                if (!backupCodes.empty()) {
                     backupMessage += "Save these backup codes in a secure location:\n\n";
-                    for (const auto& code : backupCodes.codes) {
-                        backupMessage += QString::fromStdString(code) + "\n";
+                    for (const auto& backupCode : backupCodes) {
+                        backupMessage += QString::fromStdString(backupCode) + "\n";
                     }
-                    backupMessage += "\nEach code can only be used once.";
+                    backupMessage +=
+                        "\nEach code can only be used once. "
+                        "These codes will not be shown again.";
                 }
 
                 QMessageBox::information(this, "2FA Enabled", backupMessage);
@@ -1854,8 +1869,8 @@ void QtSettingsUI::onDisable2FAClicked() {
         connect(backupLabel, &QLabel::linkActivated, [&useBackupCode, codeLabel, codeEdit]() {
             useBackupCode = true;
             codeLabel->setText("Backup Code:");
-            codeEdit->setMaxLength(8);
-            codeEdit->setPlaceholderText("xxxxxxxx");
+            codeEdit->setMaxLength(32);
+            codeEdit->setPlaceholderText("32-character backup code");
             codeEdit->clear();
         });
 
@@ -1878,7 +1893,8 @@ void QtSettingsUI::onDisable2FAClicked() {
 
             Auth::AuthResponse response;
             if (useBackupCode) {
-                response = Auth::UseBackupCode(g_currentUser, code.toStdString());
+                response =
+                    Auth::UseBackupCode(g_currentUser, password.toStdString(), code.toStdString());
             } else {
                 response = Auth::DisableTwoFactor(g_currentUser, password.toStdString(),
                                                   code.toStdString());

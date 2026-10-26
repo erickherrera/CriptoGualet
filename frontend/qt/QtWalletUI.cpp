@@ -2694,6 +2694,32 @@ void QtWalletUI::setSessionId(const QString& sessionId) {
     m_sessionId = sessionId;
 }
 
+void QtWalletUI::clearSessionData() {
+    m_sessionId.clear();
+    m_currentUserId = -1;
+    m_currentUsername.clear();
+    m_currentAddress.clear();
+    m_litecoinAddress.clear();
+    m_ethereumAddress.clear();
+
+    m_realBalanceBTC = 0.0;
+    m_realBalanceLTC = 0.0;
+    m_realBalanceETH = 0.0;
+    m_cachedTokenUsdValue = 0.0;
+
+    if (m_bitcoinWalletCard) {
+        m_bitcoinWalletCard->setBalance("0.00 BTC");
+    }
+    if (m_litecoinWalletCard) {
+        m_litecoinWalletCard->setBalance("0.00 LTC");
+    }
+    if (m_ethereumWalletCard) {
+        m_ethereumWalletCard->setBalance("0.00 ETH");
+    }
+
+    updateUSDBalance();
+}
+
 double QtWalletUI::calculateTotalTokenUSDValue() {
     double total = 0.0;
 

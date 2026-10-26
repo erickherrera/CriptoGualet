@@ -346,8 +346,8 @@ void CriptoGualetQt::setupUI() {
                     }
                     showWalletScreen();
                     statusBar()->showMessage("Mock login successful (testuser)", 3000);
-                    m_loginUI->onLoginResult(true,
-                                             "Mock login successful - testuser authenticated");
+                    m_loginUI->onLoginResult(true, "Mock login successful - testuser authenticated",
+                                             QString());
                     return;
                 }
 
@@ -388,7 +388,8 @@ void CriptoGualetQt::setupUI() {
                             m_app->handleAuthenticationResult(m_username, m_password, response);
                         } else {
                             m_app->statusBar()->showMessage("Login failed", 3000);
-                            m_app->m_loginUI->onLoginResult(false, message);
+                            m_app->m_loginUI->onLoginResult(
+                                false, message, QString::fromStdString(response.preAuthToken));
                         }
                         delete this;
                     }
@@ -415,7 +416,8 @@ void CriptoGualetQt::setupUI() {
                         handleAuthenticationResult(username, password, response);
                     } else {
                         statusBar()->showMessage("Login failed", 3000);
-                        m_loginUI->onLoginResult(false, QString::fromStdString(response.message));
+                        m_loginUI->onLoginResult(false, QString::fromStdString(response.message),
+                                                 QString::fromStdString(response.preAuthToken));
                     }
                 }
             });
@@ -506,13 +508,15 @@ void CriptoGualetQt::setupUI() {
         });
 
     connect(m_loginUI, &QtLoginUI::totpVerificationRequired,
-            [this](const QString& username, const QString& password, const QString& totpCode) {
+            [this](const QString& username, const QString& password, const QString& totpCode,
+                   const QString& preAuthToken) {
                 std::string stdUsername = username.toStdString();
                 std::string stdPassword = password.toStdString();
                 std::string stdTotpCode = totpCode.toStdString();
+                std::string stdPreAuthToken = preAuthToken.toStdString();
 
-                Auth::AuthResponse response =
-                    Auth::AuthManager::getInstance().VerifyTwoFactorCode(stdUsername, stdTotpCode);
+                Auth::AuthResponse response = Auth::AuthManager::getInstance().VerifyTwoFactorCode(
+                    stdUsername, stdTotpCode, stdPreAuthToken);
                 QString message = QString::fromStdString(response.message);
 
                 if (response.success()) {
@@ -572,14 +576,15 @@ void CriptoGualetQt::setupUI() {
                         m_walletUI->setUserInfo(
                             username, QString::fromStdString(g_users[stdUsername].walletAddress));
                     }
-                    showWalletScreen(QString::fromStdString(response.sessionId));
+                    m_currentSessionId = QString::fromStdString(response.sessionId);
+                    showWalletScreen(m_currentSessionId);
                     statusBar()->showMessage("Login successful with 2FA", 3000);
                 } else {
                     statusBar()->showMessage("TOTP verification failed", 3000);
                 }
 
                 // Send result back to login UI for visual feedback
-                m_loginUI->onLoginResult(response.success(), message);
+                m_loginUI->onLoginResult(response.success(), message, QString());
             });
 
     connect(m_walletUI, &QtWalletUI::viewBalanceRequested, [this]() {
@@ -724,7 +729,7 @@ void CriptoGualetQt::handleAuthenticationResult(const QString& username, const Q
 
     if (!userResult.success) {
         qWarning() << "Failed to get user by username:" << username;
-        m_loginUI->onLoginResult(false, "User not found in database");
+        m_loginUI->onLoginResult(false, "User not found in database", QString());
         return;
     }
 
@@ -744,11 +749,12 @@ void CriptoGualetQt::handleAuthenticationResult(const QString& username, const Q
         m_walletUI->setUserInfo(username,
                                 QString::fromStdString(g_users[stdUsername].walletAddress));
     }
-    showWalletScreen(QString::fromStdString(response.sessionId));
+    m_currentSessionId = QString::fromStdString(response.sessionId);
+    showWalletScreen(m_currentSessionId);
     statusBar()->showMessage("Login successful", 3000);
 
     QString message = QString::fromStdString(response.message);
-    m_loginUI->onLoginResult(true, message);
+    m_loginUI->onLoginResult(true, message, QString());
 }
 
 void CriptoGualetQt::setupMenuBar() {
@@ -803,6 +809,14 @@ void CriptoGualetQt::setupStatusBar() {
 }
 
 void CriptoGualetQt::showLoginScreen() {
+    if (!m_currentSessionId.isEmpty()) {
+        Auth::AuthManager::getInstance().LogoutUser(m_currentSessionId.toStdString());
+        m_currentSessionId.clear();
+    }
+    if (m_walletUI) {
+        m_walletUI->clearSessionData();
+    }
+
     // SECURITY: Clear all cached user data on logout to prevent memory exposure
     {
         std::lock_guard<std::mutex> lock(g_usersMutex);

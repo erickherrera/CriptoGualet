@@ -3,6 +3,7 @@
 #include "Repository/SessionRepository.h"
 #include <chrono>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -49,4 +50,5 @@ class SessionManager {
     std::map<std::string, UserSession> activeSessions_;
     std::string currentSessionId_;
     SessionRepository sessionRepository_;
+    mutable std::mutex mutex_;
 };

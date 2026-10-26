@@ -23,9 +23,6 @@ std::string SessionManager::createSession(int userId, const std::string& usernam
     session.totpAuthenticated = totpAuthenticated;
     session.isActive = true;
 
-    activeSessions_[session.sessionId] = session;
-    currentSessionId_ = session.sessionId;
-
     SessionRecord record;
     record.sessionId = session.sessionId;
     record.userId = session.userId;
@@ -37,28 +34,36 @@ std::string SessionManager::createSession(int userId, const std::string& usernam
     record.userAgent = "";  // Should be filled with real user agent
     record.totpAuthenticated = totpAuthenticated;
     record.isActive = true;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    activeSessions_[session.sessionId] = session;
+    currentSessionId_ = session.sessionId;
     sessionRepository_.storeSession(record);
 
     return session.sessionId;
 }
 
 bool SessionManager::validateSession(const std::string& sessionId) {
+    std::lock_guard<std::mutex> lock(mutex_);
     auto it = activeSessions_.find(sessionId);
     if (it == activeSessions_.end()) {
         return false;
     }
 
-    if (!it->second.isExpired() && it->second.isActive) {
-        refreshSession(sessionId);
-        return true;
+    if (it->second.isExpired() || !it->second.isActive) {
+        return false;
     }
 
-    return false;
+    it->second.lastActivity = std::chrono::steady_clock::now();
+    it->second.expiresAt = it->second.lastActivity + std::chrono::minutes(15);
+    sessionRepository_.updateSessionActivity(sessionId);
+    return true;
 }
 
 void SessionManager::refreshSession(const std::string& sessionId) {
+    std::lock_guard<std::mutex> lock(mutex_);
     auto it = activeSessions_.find(sessionId);
-    if (it != activeSessions_.end()) {
+    if (it != activeSessions_.end() && it->second.isActive) {
         it->second.lastActivity = std::chrono::steady_clock::now();
         it->second.expiresAt = it->second.lastActivity + std::chrono::minutes(15);
         sessionRepository_.updateSessionActivity(sessionId);
@@ -66,31 +71,48 @@ void SessionManager::refreshSession(const std::string& sessionId) {
 }
 
 void SessionManager::invalidateSession(const std::string& sessionId) {
+    std::lock_guard<std::mutex> lock(mutex_);
     auto it = activeSessions_.find(sessionId);
     if (it != activeSessions_.end()) {
         it->second.clearSensitiveData();
         it->second.isActive = false;
+        if (currentSessionId_ == sessionId) {
+            currentSessionId_.clear();
+        }
         sessionRepository_.invalidateSession(sessionId);
     }
 }
 
 UserSession* SessionManager::getCurrentSession() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (currentSessionId_.empty()) {
+        return nullptr;
+    }
     auto it = activeSessions_.find(currentSessionId_);
-    if (it != activeSessions_.end()) {
+    if (it != activeSessions_.end() && it->second.isActive && !it->second.isExpired()) {
         return &it->second;
     }
     return nullptr;
 }
 
 UserSession* SessionManager::getSession(const std::string& sessionId) {
+    std::lock_guard<std::mutex> lock(mutex_);
     auto it = activeSessions_.find(sessionId);
-    if (it != activeSessions_.end()) {
+    if (it != activeSessions_.end() && it->second.isActive && !it->second.isExpired()) {
         return &it->second;
     }
     return nullptr;
 }
 
 void SessionManager::cleanup() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& [sessionId, session] : activeSessions_) {
+        if (session.isActive) {
+            session.clearSensitiveData();
+            session.isActive = false;
+            sessionRepository_.invalidateSession(sessionId);
+        }
+    }
     activeSessions_.clear();
     currentSessionId_.clear();
     sessionRepository_.cleanupExpiredSessions();

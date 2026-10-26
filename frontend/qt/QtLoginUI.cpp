@@ -437,13 +437,13 @@ void QtLoginUI::onRegisterModeToggled(bool registerMode) {
     }
 }
 
-void QtLoginUI::onLoginResult(bool success, const QString& message) {
+void QtLoginUI::onLoginResult(bool success, const QString& message, const QString& preAuthToken) {
     setAuthInProgress(false);
     if (success) {
         emit loginSuccessful(message);
     } else {
         // Check if login requires TOTP (2FA is enabled)
-        if (message.startsWith("TOTP_REQUIRED:", Qt::CaseSensitive)) {
+        if (!preAuthToken.isEmpty() && message.startsWith("TOTP_REQUIRED:", Qt::CaseSensitive)) {
             // User exists and password is correct, but 2FA is enabled
             const QString username = m_loginUsernameEdit->text().trimmed();
             const QString password = m_loginPasswordEdit->text();
@@ -456,6 +456,7 @@ void QtLoginUI::onLoginResult(bool success, const QString& message) {
                                        &totpDialog);
             QLineEdit* codeEdit = new QLineEdit(&totpDialog);
             codeEdit->setPlaceholderText("000000");
+            codeEdit->setMaxLength(6);
             QDialogButtonBox* box = new QDialogButtonBox(
                 QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal, &totpDialog);
             layout->addWidget(label);
@@ -467,7 +468,7 @@ void QtLoginUI::onLoginResult(bool success, const QString& message) {
             if (totpDialog.exec() == QDialog::Accepted) {
                 QString totpCode = codeEdit->text();
                 showMessage("Verifying TOTP code...", false);
-                emit totpVerificationRequired(username, password, totpCode);
+                emit totpVerificationRequired(username, password, totpCode, preAuthToken);
             } else {
                 showMessage("Login cancelled.", true);
             }
@@ -517,13 +518,6 @@ void QtLoginUI::onRevealSeedClicked() {
         return;
     }
 
-    const QString loginPassword = m_loginPasswordEdit->text();
-    const QString registerPassword = m_passwordEdit->text();
-    QString passwordPrefill = loginTabActive ? loginPassword : registerPassword;
-    if (passwordPrefill.isEmpty()) {
-        passwordPrefill = loginTabActive ? registerPassword : loginPassword;
-    }
-
     // Re-auth dialog (password prompt)
     QDialog authDlg(this);
     authDlg.setWindowTitle("Re-authenticate");
@@ -537,7 +531,7 @@ void QtLoginUI::onRevealSeedClicked() {
     QLabel* lbl = new QLabel("Enter your password to reveal your seed:", &authDlg);
     QLineEdit* pwd = new QLineEdit(&authDlg);
     pwd->setEchoMode(QLineEdit::Password);
-    pwd->setText(passwordPrefill);  // prefill if user typed it already
+    pwd->setPlaceholderText("Account password");
 
     QDialogButtonBox* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
                                                  Qt::Horizontal, &authDlg);
@@ -556,9 +550,38 @@ void QtLoginUI::onRevealSeedClicked() {
     // Call Auth to verify & pull seed (Qt-free core: std::optional<std::string>)
     std::string seedHex;
     std::optional<std::string> mnemonic;
-    auto resp = Auth::AuthManager::getInstance().RevealSeed(username.toStdString(),
-                                                            pwd->text().toStdString(), seedHex,
-                                                            /*outMnemonic*/ mnemonic);
+    const std::string password = pwd->text().toStdString();
+    auto resp =
+        Auth::AuthManager::getInstance().RevealSeed(username.toStdString(), password, seedHex,
+                                                    /*outMnemonic*/ mnemonic);
+
+    // If 2FA is enabled, require the current authenticator code before touching the seed.
+    if (resp.result == Auth::AuthResult::TWO_FACTOR_REQUIRED) {
+        QDialog totpDialog(this);
+        totpDialog.setWindowTitle("Two-Factor Authentication");
+        QVBoxLayout* totpLayout = new QVBoxLayout(&totpDialog);
+        QLabel* totpLabel =
+            new QLabel("Enter your 6-digit authenticator code to reveal your seed:", &totpDialog);
+        QLineEdit* totpEdit = new QLineEdit(&totpDialog);
+        totpEdit->setPlaceholderText("000000");
+        totpEdit->setMaxLength(6);
+        QDialogButtonBox* totpButtons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal, &totpDialog);
+        totpLayout->addWidget(totpLabel);
+        totpLayout->addWidget(totpEdit);
+        totpLayout->addWidget(totpButtons);
+        connect(totpButtons, &QDialogButtonBox::accepted, &totpDialog, &QDialog::accept);
+        connect(totpButtons, &QDialogButtonBox::rejected, &totpDialog, &QDialog::reject);
+
+        if (totpDialog.exec() != QDialog::Accepted) {
+            showMessage("Seed reveal cancelled.", true);
+            return;
+        }
+
+        resp = Auth::AuthManager::getInstance().RevealSeed(
+            username.toStdString(), password, seedHex, /*outMnemonic*/ mnemonic,
+            totpEdit->text().trimmed().toStdString());
+    }
 
     if (resp.result != Auth::AuthResult::SUCCESS) {
         showMessage(QString::fromStdString(resp.message), true);
