@@ -1142,6 +1142,22 @@ void SecureWipeString(std::string& str) {
     }
 }
 
+void SecureWipeMnemonic(std::vector<std::string>& mnemonic) {
+    for (auto& word : mnemonic) {
+        SecureWipeString(word);
+    }
+    mnemonic.clear();
+}
+
+void SecureWipeExtendedKey(BIP32ExtendedKey& key) {
+    SecureWipeVector(key.chainCode);
+    SecureWipeVector(key.key);
+    key.depth = 0;
+    key.fingerprint = 0;
+    key.childNumber = 0;
+    key.isPrivate = false;
+}
+
 // === Secure Key Derivation ===
 bool DeriveWalletKey(const std::string& password, const std::vector<uint8_t>& salt,
                      std::vector<uint8_t>& derived_key, size_t key_length) {

@@ -83,25 +83,25 @@ void SessionManager::invalidateSession(const std::string& sessionId) {
     }
 }
 
-UserSession* SessionManager::getCurrentSession() {
+std::optional<UserSession> SessionManager::getCurrentSession() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (currentSessionId_.empty()) {
-        return nullptr;
+        return std::nullopt;
     }
     auto it = activeSessions_.find(currentSessionId_);
     if (it != activeSessions_.end() && it->second.isActive && !it->second.isExpired()) {
-        return &it->second;
+        return it->second;
     }
-    return nullptr;
+    return std::nullopt;
 }
 
-UserSession* SessionManager::getSession(const std::string& sessionId) {
+std::optional<UserSession> SessionManager::getSession(const std::string& sessionId) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = activeSessions_.find(sessionId);
     if (it != activeSessions_.end() && it->second.isActive && !it->second.isExpired()) {
-        return &it->second;
+        return it->second;
     }
-    return nullptr;
+    return std::nullopt;
 }
 
 void SessionManager::cleanup() {

@@ -26,6 +26,7 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QRunnable>
+#include <QScopeGuard>
 #include <QStackedWidget>
 #include <QStatusBar>
 
@@ -35,6 +36,7 @@
 #endif
 
 #include <array>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
@@ -114,79 +116,45 @@ CriptoGualetQt::CriptoGualetQt(QWidget* parent)
 
 bool CriptoGualetQt::initializeRepositories() {
     try {
-        auto& dbManager = Database::DatabaseManager::getInstance();
-
-        // Derive secure machine-specific encryption key
-        std::string encryptionKey;
-        if (!Auth::DeriveSecureEncryptionKey(encryptionKey)) {
-            qCritical() << "Failed to derive encryption key for database";
-            QTimer::singleShot(0, [this]() {
-                QMessageBox::critical(this, "Security Error",
-                                      "Failed to derive secure encryption key. Cannot "
-                                      "initialize database.");
-            });
-            return false;
-        }
-
-        // Get database path from environment or use a secure location in Local AppData
-        std::string dbPath;
-
-#ifdef Q_OS_WIN
-        const char* localAppData = std::getenv("LOCALAPPDATA");
-        if (localAppData) {
-            std::string appDir = std::string(localAppData) + "\\CriptoGualet";
-
-            // Ensure directory exists using Windows API
-            DWORD dwAttrib = GetFileAttributesA(appDir.c_str());
-            if (dwAttrib == INVALID_FILE_ATTRIBUTES || !(dwAttrib & FILE_ATTRIBUTE_DIRECTORY)) {
-                CreateDirectoryA(appDir.c_str(), NULL);
+#ifndef Q_OS_WIN
+        // Preserve wallets created by older Linux builds, where the UI initialized
+        // the database in the working directory before Auth could select its config path.
+        if (!std::getenv("WALLET_DB_PATH")) {
+            if (const char* home = std::getenv("HOME")) {
+                const std::filesystem::path configDir =
+                    std::filesystem::path(home) / ".config" / "CriptoGualet";
+                const std::filesystem::path configPath = configDir / "criptogualet.db";
+                const std::filesystem::path legacyPath = "criptogualet.db";
+                std::error_code error;
+                if (!std::filesystem::exists(configPath, error) &&
+                    std::filesystem::exists(legacyPath, error)) {
+                    std::filesystem::create_directories(configDir, error);
+                    if (!error) {
+                        std::filesystem::copy_file(legacyPath, configPath, error);
+                    }
+                    if (error) {
+                        qWarning() << "Failed to migrate legacy database:"
+                                   << QString::fromStdString(error.message());
+                    }
+                }
             }
-
-            dbPath = appDir + "\\criptogualet.db";
-        } else {
-            dbPath = "criptogualet.db";  // Fallback
         }
-#else
-        dbPath = "criptogualet.db";
 #endif
 
-        auto dbResult = dbManager.initialize(dbPath, encryptionKey);
-
-        if (!dbResult) {
-            qCritical() << "Database initialization failed:" << dbResult.message.c_str()
-                        << "Error code:" << dbResult.errorCode;
-
-            // Recovery: If initialization failed, it might be due to a mismatch in SQLCipher
-            // settings between versions or a corrupted file. Offer to reset in debug mode or if
-            // it's a new install.
-            auto button = QMessageBox::question(
-                this, "Database Error",
-                QString("Failed to initialize the secure database: %1\n\nWould you like to reset "
-                        "the database? (All local data will be lost, but you can recover your "
-                        "wallet with your seed phrase)")
-                    .arg(QString::fromStdString(dbResult.message)),
-                QMessageBox::Yes | QMessageBox::No);
-
-            if (button == QMessageBox::Yes) {
-                dbManager.close();
-                QFile::remove(QString::fromStdString(dbPath));
-                // Try again once
-                dbResult = dbManager.initialize(dbPath, encryptionKey);
-            }
-        }
-
-        // Securely wipe the key from memory after use
-        std::fill(encryptionKey.begin(), encryptionKey.end(), '\0');
-
-        if (!dbResult) {
-            QString errorMsg = QString("Failed to initialize database: %1")
-                                   .arg(QString::fromStdString(dbResult.message));
-            QTimer::singleShot(0, this, [this, errorMsg]() {
-                QMessageBox::critical(this, "Database Error", errorMsg);
+        // Auth owns the canonical database path, encryption-key derivation, and schema
+        // initialization. Reusing it here prevents the UI and Auth layers from silently
+        // opening different databases (the previous Linux paths differed).
+        if (!Auth::InitializeAuthDatabase()) {
+            qCritical() << "Failed to initialize the authentication database";
+            QTimer::singleShot(0, this, [this]() {
+                QMessageBox::critical(this, "Database Error",
+                                      "Failed to initialize the secure database. Please check "
+                                      "the application logs and restart.");
             });
             return false;
         }
 
+        auto& dbManager = Database::DatabaseManager::getInstance();
         m_userRepository = std::make_unique<Repository::UserRepository>(dbManager);
         m_walletRepository = std::make_unique<Repository::WalletRepository>(dbManager);
         m_tokenRepository = std::make_unique<Repository::TokenRepository>(dbManager);
@@ -222,22 +190,31 @@ void CriptoGualetQt::deriveMultiChainAddresses(int userId, const QString& passwo
         return;
     }
 
-    auto seedResult = m_walletRepository->retrieveDecryptedSeed(userId, password.toStdString());
+    std::string passwordStd = password.toStdString();
+    Crypto::SecureWipeGuard passwordGuard(passwordStd.empty() ? nullptr : passwordStd.data(),
+                                          passwordStd.size());
+    auto seedResult = m_walletRepository->retrieveDecryptedSeed(userId, passwordStd);
     if (!seedResult.success || seedResult.data.empty()) {
         qWarning() << "Failed to retrieve seed for address derivation";
         return;
     }
+    auto mnemonicGuard = qScopeGuard([&seedResult]() {
+        Crypto::SecureWipeMnemonic(seedResult.data);
+    });
 
     std::array<uint8_t, 64> seed{};
+    Crypto::SecureWipeGuard seedGuard(seed.data(), seed.size());
     if (!Crypto::BIP39_SeedFromMnemonic(seedResult.data, "", seed)) {
         qWarning() << "Failed to convert mnemonic to seed";
         return;
     }
 
     Crypto::BIP32ExtendedKey masterKey;
+    auto masterKeyGuard = qScopeGuard([&masterKey]() {
+        Crypto::SecureWipeExtendedKey(masterKey);
+    });
     if (!Crypto::BIP32_MasterKeyFromSeed(seed, masterKey)) {
         qWarning() << "Failed to derive master key";
-        seed.fill(uint8_t(0));
         return;
     }
 
@@ -253,8 +230,6 @@ void CriptoGualetQt::deriveMultiChainAddresses(int userId, const QString& passwo
                                    ltcAddress)) {
         m_walletUI->setLitecoinAddress(QString::fromStdString(ltcAddress));
     }
-
-    seed.fill(uint8_t(0));  // Securely wipe
 }
 
 void CriptoGualetQt::setupUI() {
@@ -356,24 +331,37 @@ void CriptoGualetQt::setupUI() {
                   public:
                     AuthTask(CriptoGualetQt* app, const QString& user, const QString& pass)
                         : m_app(app), m_username(user), m_password(pass) {
+                        // The queued UI callback owns the task after run() returns.
                         setAutoDelete(false);
+                    }
+
+                    ~AuthTask() override {
+                        m_password.fill(QChar('\0'));
+                        m_password.clear();
                     }
 
                     void run() override {
                         std::string stdUsername = m_username.toStdString();
                         std::string stdPassword = m_password.toStdString();
+                        Crypto::SecureWipeGuard passwordGuard(
+                            stdPassword.empty() ? nullptr : stdPassword.data(), stdPassword.size());
                         Auth::AuthResponse response =
                             Auth::AuthManager::getInstance().LoginUser(stdUsername, stdPassword);
 
-                        // Report back to UI thread
-                        QMetaObject::invokeMethod(
+                        // Report back to UI thread. The callback assumes ownership on
+                        // every path, including main-window destruction.
+                        const bool queued = QMetaObject::invokeMethod(
                             m_app,
                             [this, response]() {
+                                std::unique_ptr<AuthTask> self(this);
                                 if (!m_app)
                                     return;
                                 handleAuthResponse(response);
                             },
                             Qt::QueuedConnection);
+                        if (!queued) {
+                            delete this;
+                        }
                     }
 
                   private:
@@ -391,7 +379,6 @@ void CriptoGualetQt::setupUI() {
                             m_app->m_loginUI->onLoginResult(
                                 false, message, QString::fromStdString(response.preAuthToken));
                         }
-                        delete this;
                     }
 
                     QPointer<CriptoGualetQt> m_app;
@@ -427,6 +414,8 @@ void CriptoGualetQt::setupUI() {
         [this](const QString& username, const QString& password) {
             std::string stdUsername = username.toStdString();
             std::string stdPassword = password.toStdString();
+            Crypto::SecureWipeGuard passwordGuard(
+                stdPassword.empty() ? nullptr : stdPassword.data(), stdPassword.size());
 
             // SECURITY: Use QThreadPool instead of detached std::thread
             // to ensure proper cleanup on application exit
@@ -438,8 +427,13 @@ void CriptoGualetQt::setupUI() {
                     setAutoDelete(true);
                 }
 
+                ~RegisterTask() override { Crypto::SecureWipeString(m_stdPassword); }
+
                 void run() override {
                     std::vector<std::string> mnemonic;
+                    auto mnemonicGuard = qScopeGuard([&mnemonic]() {
+                        Crypto::SecureWipeMnemonic(mnemonic);
+                    });
                     Auth::AuthResponse response = Auth::AuthManager::getInstance().RegisterUser(
                         m_stdUsername, m_stdPassword, mnemonic);
                     QString message = QString::fromStdString(response.message);
@@ -447,7 +441,10 @@ void CriptoGualetQt::setupUI() {
                     // Report back to UI thread
                     QMetaObject::invokeMethod(
                         m_app,
-                        [app = m_app, response, message, mnemonic, username = m_username]() {
+                        [app = m_app, response, message, mnemonic, username = m_username]() mutable {
+                            auto mnemonicGuard = qScopeGuard([&mnemonic]() {
+                                Crypto::SecureWipeMnemonic(mnemonic);
+                            });
                             if (!app)
                                 return;
                             if (response.success() && !mnemonic.empty()) {
@@ -514,6 +511,13 @@ void CriptoGualetQt::setupUI() {
                 std::string stdPassword = password.toStdString();
                 std::string stdTotpCode = totpCode.toStdString();
                 std::string stdPreAuthToken = preAuthToken.toStdString();
+                Crypto::SecureWipeGuard passwordGuard(
+                    stdPassword.empty() ? nullptr : stdPassword.data(), stdPassword.size());
+                Crypto::SecureWipeGuard totpGuard(stdTotpCode.empty() ? nullptr : stdTotpCode.data(),
+                                                  stdTotpCode.size());
+                Crypto::SecureWipeGuard preAuthGuard(
+                    stdPreAuthToken.empty() ? nullptr : stdPreAuthToken.data(),
+                    stdPreAuthToken.size());
 
                 Auth::AuthResponse response = Auth::AuthManager::getInstance().VerifyTwoFactorCode(
                     stdUsername, stdTotpCode, stdPreAuthToken);
@@ -524,6 +528,10 @@ void CriptoGualetQt::setupUI() {
                         std::lock_guard<std::mutex> lock(g_usersMutex);
                         g_currentUser = stdUsername;
                     }
+
+                    // Establish the session before any address-derived balance fetches.
+                    m_currentSessionId = QString::fromStdString(response.sessionId);
+                    m_walletUI->setSessionId(m_currentSessionId);
 
                     // Get user ID from repository
                     if (m_userRepository) {
@@ -541,11 +549,19 @@ void CriptoGualetQt::setupUI() {
                                 auto seedResult =
                                     m_walletRepository->retrieveDecryptedSeed(userId, stdPassword);
                                 if (seedResult.success && !seedResult.data.empty()) {
+                                    auto mnemonicGuard = qScopeGuard([&seedResult]() {
+                                        Crypto::SecureWipeMnemonic(seedResult.data);
+                                    });
+
                                     // Convert mnemonic to seed
                                     std::array<uint8_t, 64> seed{};
+                                    Crypto::SecureWipeGuard seedGuard(seed.data(), seed.size());
                                     if (Crypto::BIP39_SeedFromMnemonic(seedResult.data, "", seed)) {
                                         // Derive master key
                                         Crypto::BIP32ExtendedKey masterKey;
+                                        auto masterKeyGuard = qScopeGuard([&masterKey]() {
+                                            Crypto::SecureWipeExtendedKey(masterKey);
+                                        });
                                         if (Crypto::BIP32_MasterKeyFromSeed(seed, masterKey)) {
                                             // Derive Ethereum address
                                             std::string ethAddress;
@@ -564,7 +580,6 @@ void CriptoGualetQt::setupUI() {
                                                     QString::fromStdString(ltcAddress));
                                             }
                                         }
-                                        seed.fill(uint8_t(0));  // Securely wipe
                                     }
                                 }
                             }
@@ -576,7 +591,6 @@ void CriptoGualetQt::setupUI() {
                         m_walletUI->setUserInfo(
                             username, QString::fromStdString(g_users[stdUsername].walletAddress));
                     }
-                    m_currentSessionId = QString::fromStdString(response.sessionId);
                     showWalletScreen(m_currentSessionId);
                     statusBar()->showMessage("Login successful with 2FA", 3000);
                 } else {
@@ -742,6 +756,11 @@ void CriptoGualetQt::handleAuthenticationResult(const QString& username, const Q
 
     applyBitcoinProviderSettings(userId);
 
+    // Set the session before deriving addresses so any balance fetches triggered by the
+    // address setters are associated with this session.
+    m_currentSessionId = QString::fromStdString(response.sessionId);
+    m_walletUI->setSessionId(m_currentSessionId);
+
     // Derive multi-chain addresses
     deriveMultiChainAddresses(userId, password);
     {
@@ -749,7 +768,6 @@ void CriptoGualetQt::handleAuthenticationResult(const QString& username, const Q
         m_walletUI->setUserInfo(username,
                                 QString::fromStdString(g_users[stdUsername].walletAddress));
     }
-    m_currentSessionId = QString::fromStdString(response.sessionId);
     showWalletScreen(m_currentSessionId);
     statusBar()->showMessage("Login successful", 3000);
 

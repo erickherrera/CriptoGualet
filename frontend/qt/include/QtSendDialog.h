@@ -71,6 +71,8 @@ class QtSendDialog : public QDialog {
     explicit QtSendDialog(ChainType chainType, double currentBalance, double price,
                           QWidget* parent = nullptr);
 
+    ~QtSendDialog() override;
+
     /**
      * @brief Get the transaction data if user confirmed
      * @return Transaction data if available

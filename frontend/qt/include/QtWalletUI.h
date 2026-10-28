@@ -20,6 +20,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMap>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpacerItem>
@@ -27,12 +28,14 @@
 #include <QVBoxLayout>
 #include <QWidget>
 #include <memory>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 // Forward declarations
 class QtThemeManager;
 class QResizeEvent;
+class QMessageBox;
 class QtTokenImportDialog;
 class QtTokenListWidget;
 
@@ -137,6 +140,7 @@ class QtWalletUI : public QWidget {
     };
 
     struct BalanceFetchResult {
+        std::uint64_t generation = 0;
         bool btcSuccess = false;
         bool ltcSuccess = false;
         bool ethSuccess = false;
@@ -149,6 +153,13 @@ class QtWalletUI : public QWidget {
         std::vector<EthereumService::Transaction> ethTransactions;
         std::vector<TokenBalanceUpdate> tokenBalances;
         std::string errorMessage;
+    };
+
+    struct SendOperationResult {
+        std::uint64_t generation = 0;
+        bool success = false;
+        QString successMessage;
+        QString errorMessage;
     };
 
     void updateStyles();
@@ -186,13 +197,21 @@ class QtWalletUI : public QWidget {
     QString formatEthereumTransactionHistory(const std::vector<EthereumService::Transaction>& txs,
                                              const std::string& userAddress);
 
-    // Private helper for sending real transactions
-    void sendRealTransaction(const QString& recipientAddress, uint64_t amountSatoshis,
-                             uint64_t feeSatoshis, const QString& password);
+    // Private helpers for sending real transactions. These are static so background
+    // workers never dereference the UI object.
+    static SendOperationResult sendRealTransaction(
+        const QString& recipientAddress, uint64_t amountSatoshis, uint64_t feeSatoshis,
+        const QString& password, const QString& fromAddress, int userId,
+        Repository::WalletRepository* walletRepository, WalletAPI::SimpleWallet* wallet,
+        std::uint64_t generation);
 
     // Private helper for deriving private key
-    std::vector<uint8_t> derivePrivateKeyForAddress(const QString& address,
-                                                    const QString& password);
+    static std::vector<uint8_t> derivePrivateKeyForAddress(
+        const QString& address, const QString& password,
+        Repository::WalletRepository* walletRepository, int userId);
+
+    void onSendOperationFinished(QFutureWatcher<SendOperationResult>* watcher,
+                                 QPointer<QMessageBox> progressBox);
 
     // Private helper for calculating token USD value
     double calculateTotalTokenUSDValue();
@@ -226,6 +245,7 @@ class QtWalletUI : public QWidget {
 
     // State
     QString m_sessionId;
+    std::uint64_t m_sessionGeneration = 0;
     QString m_currentUsername;
     QString m_currentAddress;
     QString m_litecoinAddress;
@@ -266,4 +286,5 @@ class QtWalletUI : public QWidget {
 
     bool m_balanceVisible;
     bool m_mockMode;
+    bool m_sendInProgress = false;
 };

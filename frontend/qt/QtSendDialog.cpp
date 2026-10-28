@@ -39,6 +39,13 @@ QtSendDialog::QtSendDialog(ChainType chainType, double currentBalance, double pr
     connect(m_themeManager, &QtThemeManager::themeChanged, this, &QtSendDialog::applyTheme);
 }
 
+QtSendDialog::~QtSendDialog() {
+    if (m_transactionData.has_value() && !m_transactionData->password.isEmpty()) {
+        m_transactionData->password.fill(QChar('\0'));
+        m_transactionData->password.clear();
+    }
+}
+
 void QtSendDialog::setupUI() {
     m_mainLayout = new QVBoxLayout(this);
     m_mainLayout->setSpacing(m_themeManager->standardSpacing());        // 16px (was 20)
@@ -434,6 +441,8 @@ void QtSendDialog::onConfirmClicked() {
     TransactionData txData;
     txData.recipientAddress = m_recipientInput->text();
     txData.password = password;
+    password.fill(QChar('\0'));
+    password.clear();
 
     if (m_chainType == ChainType::BITCOIN) {
         txData.amountBTC = amount;
@@ -681,6 +690,9 @@ QString QtSendDialog::formatCrypto(double amount) const {
 }
 
 QString QtSendDialog::formatUSD(double usd) const {
+    if (m_cryptoPrice <= 0.0) {
+        return "USD unavailable";
+    }
     return QString("$%L1").arg(usd, 0, 'f', 2);
 }
 

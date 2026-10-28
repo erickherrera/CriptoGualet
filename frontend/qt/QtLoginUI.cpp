@@ -2,6 +2,7 @@
 #include "QtLoginUI.h"
 #include "../../backend/core/include/Auth.h"
 #include "../../backend/core/include/AuthManager.h"
+#include "../../backend/core/include/Crypto.h"
 #include "QtSeedDisplayDialog.h"
 #include "QtThemeManager.h"
 
@@ -10,6 +11,7 @@
 #include <QApplication>
 #include <QColor>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QEvent>
 #include <QFont>
 #include <QHBoxLayout>
@@ -52,14 +54,6 @@ QtLoginUI::QtLoginUI(QWidget* parent)
     m_messageTimer = new QTimer(this);
     m_messageTimer->setSingleShot(true);
     connect(m_messageTimer, &QTimer::timeout, this, &QtLoginUI::clearMessage);
-
-    // Initialize Auth database and Repository layer on startup
-    if (!Auth::InitializeAuthDatabase()) {
-        // Database initialization failed - log warning but allow app to continue
-        // Users can still be created in-memory for this session
-        qWarning() << "Failed to initialize authentication database. Data will not "
-                      "be persisted.";
-    }
 
     setupUI();
     applyTheme();
@@ -354,7 +348,6 @@ void QtLoginUI::onLoginClicked() {
 
     showMessage("Signing in...", false);
     setAuthInProgress(true);
-    QApplication::processEvents();  // Force repaint so spinner appears
     emit loginRequested(username, password);
 }
 
@@ -410,7 +403,6 @@ void QtLoginUI::onRegisterClicked() {
     showMessage("Creating account... generating your seed phrase securely.", false);
 
     setAuthInProgress(true);
-    QApplication::processEvents();
 
     emit registerRequested(username, password);
 }
@@ -550,7 +542,10 @@ void QtLoginUI::onRevealSeedClicked() {
     // Call Auth to verify & pull seed (Qt-free core: std::optional<std::string>)
     std::string seedHex;
     std::optional<std::string> mnemonic;
-    const std::string password = pwd->text().toStdString();
+    std::string password = pwd->text().toStdString();
+    Crypto::SecureWipeGuard passwordGuard(password.empty() ? nullptr : password.data(),
+                                          password.size());
+    pwd->clear();
     auto resp =
         Auth::AuthManager::getInstance().RevealSeed(username.toStdString(), password, seedHex,
                                                     /*outMnemonic*/ mnemonic);
@@ -578,10 +573,19 @@ void QtLoginUI::onRevealSeedClicked() {
             return;
         }
 
+        std::string totpCode = totpEdit->text().trimmed().toStdString();
+        Crypto::SecureWipeGuard totpGuard(totpCode.empty() ? nullptr : totpCode.data(),
+                                          totpCode.size());
+        totpEdit->clear();
         resp = Auth::AuthManager::getInstance().RevealSeed(
-            username.toStdString(), password, seedHex, /*outMnemonic*/ mnemonic,
-            totpEdit->text().trimmed().toStdString());
+            username.toStdString(), password, seedHex, /*outMnemonic*/ mnemonic, totpCode);
     }
+
+    Crypto::SecureWipeGuard seedHexGuard(seedHex.empty() ? nullptr : seedHex.data(),
+                                         seedHex.size());
+    Crypto::SecureWipeGuard mnemonicGuard(
+        mnemonic.has_value() && !mnemonic->empty() ? mnemonic->data() : nullptr,
+        mnemonic.has_value() ? mnemonic->size() : 0);
 
     if (resp.result != Auth::AuthResult::SUCCESS) {
         showMessage(QString::fromStdString(resp.message), true);
@@ -663,11 +667,20 @@ void QtLoginUI::onRevealSeedClicked() {
     auto copyWithAutoClear = [&](const QString& text) {
         QClipboard* cb = QGuiApplication::clipboard();
         cb->setText(text);
-        QTimer::singleShot(30000, this, [cb]() {
-            cb->clear();
-        });  // clear in 30s
-        QMessageBox::information(this, "Copied",
-                                 "Copied to clipboard. It will be cleared in 30 seconds.");
+        const QByteArray expectedHash =
+            QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256);
+        QTimer::singleShot(30000, this, [cb, expectedHash]() {
+            // Never erase text the user copied after this seed was copied. Keep only
+            // a hash for the delayed comparison, not another copy of the secret.
+            const QByteArray currentHash =
+                QCryptographicHash::hash(cb->text().toUtf8(), QCryptographicHash::Sha256);
+            if (currentHash == expectedHash) {
+                cb->clear();
+            }
+        });
+        QMessageBox::information(
+            this, "Copied",
+            "Copied to clipboard. It will be cleared in 30 seconds if unchanged.");
     };
 
     // Enable/disable sections based on user consent
@@ -742,13 +755,6 @@ void QtLoginUI::onRestoreSeedClicked() {
         return;
     }
 
-    const QString loginPassword = m_loginPasswordEdit->text();
-    const QString registerPassword = m_passwordEdit->text();
-    QString passwordPrefill = loginTabActive ? loginPassword : registerPassword;
-    if (passwordPrefill.isEmpty()) {
-        passwordPrefill = loginTabActive ? registerPassword : loginPassword;
-    }
-
     // Require password to prevent unauthorized overwrite
     QDialog dlg(this);
     dlg.setWindowTitle("Restore from Seed");
@@ -761,14 +767,14 @@ void QtLoginUI::onRestoreSeedClicked() {
 
     QLabel* info = new QLabel(
         "Paste your 12 or 24 BIP-39 words (single line or "
-        "spaced). Optional: BIP39 passphrase.",
+        "spaced). Optional: BIP39 passphrase. If 2FA is enabled, "
+        "enter your authenticator code.",
         &dlg);
     info->setWordWrap(true);
 
     QLabel* pwdLbl = new QLabel("Confirm your account password:", &dlg);
     QLineEdit* pwd = new QLineEdit(&dlg);
     pwd->setEchoMode(QLineEdit::Password);
-    pwd->setText(passwordPrefill);
 
     QLabel* mnemoLbl = new QLabel("Mnemonic words:", &dlg);
     QPlainTextEdit* mnemo = new QPlainTextEdit(&dlg);
@@ -776,7 +782,12 @@ void QtLoginUI::onRestoreSeedClicked() {
 
     QLabel* passLbl = new QLabel("BIP39 passphrase (optional):", &dlg);
     QLineEdit* passphrase = new QLineEdit(&dlg);
-    passphrase->setEchoMode(QLineEdit::Normal);
+    passphrase->setEchoMode(QLineEdit::Password);
+
+    QLabel* totpLbl = new QLabel("Authenticator code (if 2FA enabled):", &dlg);
+    QLineEdit* totp = new QLineEdit(&dlg);
+    totp->setPlaceholderText("000000");
+    totp->setMaxLength(6);
 
     QDialogButtonBox* box =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal, &dlg);
@@ -789,6 +800,8 @@ void QtLoginUI::onRestoreSeedClicked() {
     grid->addWidget(mnemo, row++, 0, 1, 2);
     grid->addWidget(passLbl, row++, 0, 1, 2);
     grid->addWidget(passphrase, row++, 0, 1, 2);
+    grid->addWidget(totpLbl, row++, 0, 1, 2);
+    grid->addWidget(totp, row++, 0, 1, 2);
     grid->addWidget(box, row++, 0, 1, 2);
 
     QObject::connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
@@ -797,17 +810,37 @@ void QtLoginUI::onRestoreSeedClicked() {
     if (dlg.exec() != QDialog::Accepted)
         return;
 
-    const QString mnemonicText = mnemo->toPlainText().trimmed();
+    QString mnemonicText = mnemo->toPlainText().trimmed();
     if (mnemonicText.isEmpty()) {
+        pwd->clear();
+        passphrase->clear();
+        totp->clear();
+        mnemo->clear();
         showMessage("Enter your seed words first.", true);
         return;
     }
 
+    std::string mnemonicStd = mnemonicText.toStdString();
+    std::string passphraseStd = passphrase->text().toStdString();
+    std::string passwordStd = pwd->text().toStdString();
+    std::string totpStd = totp->text().trimmed().toStdString();
+    Crypto::SecureWipeGuard mnemonicGuard(
+        mnemonicStd.empty() ? nullptr : mnemonicStd.data(), mnemonicStd.size());
+    Crypto::SecureWipeGuard passphraseGuard(
+        passphraseStd.empty() ? nullptr : passphraseStd.data(), passphraseStd.size());
+    Crypto::SecureWipeGuard passwordGuard(
+        passwordStd.empty() ? nullptr : passwordStd.data(), passwordStd.size());
+    Crypto::SecureWipeGuard totpGuard(totpStd.empty() ? nullptr : totpStd.data(), totpStd.size());
+
+    mnemonicText.fill(QChar(0));
+    mnemo->clear();
+    passphrase->clear();
+    pwd->clear();
+    totp->clear();
+
     // Call Auth: verify password, then restore
     const auto resp = Auth::AuthManager::getInstance().RestoreFromSeed(
-        username.toStdString(), mnemonicText.toStdString(), passphrase->text().toStdString(),
-        pwd->text().toStdString()  // re-auth
-    );
+        username.toStdString(), mnemonicStd, passphraseStd, passwordStd, totpStd);
 
     if (resp.result == Auth::AuthResult::SUCCESS) {
         QMessageBox::information(this, "Seed Restored",
@@ -1163,6 +1196,9 @@ void QtLoginUI::validateRegisterForm() {
 void QtLoginUI::clearLoginFields() {
     m_loginUsernameEdit->clear();
     m_loginPasswordEdit->clear();
+    m_usernameEdit->clear();
+    m_passwordEdit->clear();
+    m_confirmPasswordEdit->clear();
     clearMessage();
 }
 

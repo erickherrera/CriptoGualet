@@ -670,6 +670,35 @@ class TwoFactorAuthTests {
             allPassed &= passed;
         }
 
+        std::string mnemonicText;
+        for (size_t i = 0; i < mnemonic.size(); ++i) {
+            if (i > 0) {
+                mnemonicText += " ";
+            }
+            mnemonicText += mnemonic[i];
+        }
+
+        // Password alone must not overwrite the vault
+        {
+            auto response = Auth::RestoreFromSeed(testUsername, mnemonicText, "", testPassword);
+            bool passed = response.result == Auth::AuthResult::TWO_FACTOR_REQUIRED;
+            logTestResult("Reject seed restore with password only when 2FA enabled", passed);
+            allPassed &= passed;
+        }
+
+        // Password + current TOTP must restore the seed
+        {
+            std::string currentCode = Crypto::GenerateTOTP(secret);
+            auto response = Auth::RestoreFromSeed(testUsername, mnemonicText, "", testPassword,
+                                                  currentCode);
+            bool passed = response.success();
+            if (!passed) {
+                std::cerr << "Seed restore failed: " << response.message << std::endl;
+            }
+            logTestResult("Restore seed with password and TOTP", passed);
+            allPassed &= passed;
+        }
+
         return allPassed;
     }
 

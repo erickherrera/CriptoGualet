@@ -61,6 +61,23 @@ bool ConstantTimeEquals(const std::vector<uint8_t>& a, const std::vector<uint8_t
 void SecureClear(void* ptr, size_t size);
 void SecureWipeVector(std::vector<uint8_t>& vec);
 void SecureWipeString(std::string& str);
+void SecureWipeMnemonic(std::vector<std::string>& mnemonic);
+
+// RAII guard that securely wipes a contiguous memory region on destruction.
+class SecureWipeGuard {
+  public:
+    SecureWipeGuard(void* data, size_t size) noexcept : data_(data), size_(size) {}
+    ~SecureWipeGuard() { SecureClear(data_, size_); }
+
+    SecureWipeGuard(const SecureWipeGuard&) = delete;
+    SecureWipeGuard& operator=(const SecureWipeGuard&) = delete;
+    SecureWipeGuard(SecureWipeGuard&&) = delete;
+    SecureWipeGuard& operator=(SecureWipeGuard&&) = delete;
+
+  private:
+    void* data_;
+    size_t size_;
+};
 
 // === Secure Key Derivation ===
 bool DeriveWalletKey(const std::string& password, const std::vector<uint8_t>& salt,
@@ -118,6 +135,9 @@ struct BIP32ExtendedKey {
     uint32_t childNumber;
     bool isPrivate;
 };
+
+// Securely wipe all sensitive key material in an extended key.
+void SecureWipeExtendedKey(BIP32ExtendedKey& key);
 
 // Generate master extended key from BIP39 seed
 bool BIP32_MasterKeyFromSeed(const std::array<uint8_t, 64>& seed, BIP32ExtendedKey& masterKey);

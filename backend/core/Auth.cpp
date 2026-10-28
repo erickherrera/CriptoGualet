@@ -988,7 +988,8 @@ AuthResponse RevealSeed(const std::string& username, const std::string& password
 }
 
 AuthResponse RestoreFromSeed(const std::string& username, const std::string& mnemonicText,
-                             const std::string& passphrase, const std::string& passwordForReauth) {
+                             const std::string& passphrase, const std::string& passwordForReauth,
+                             const std::string& totpCode) {
     if (IsRateLimited(username)) {
         return {AuthResult::RATE_LIMITED,
                 "Too many failed attempts. Please wait 10 minutes before trying again."};
@@ -1019,6 +1020,23 @@ AuthResponse RestoreFromSeed(const std::string& username, const std::string& mne
                 "Database error during authentication. Please try again."};
     }
 
+    // A password alone must not overwrite the vault when 2FA is enabled.
+    const TwoFactorStatus twoFactorStatus = GetTwoFactorStatus(username);
+    if (twoFactorStatus == TwoFactorStatus::ERROR_STATUS) {
+        return {AuthResult::SYSTEM_ERROR,
+                "Unable to verify two-factor authentication status. Please try again."};
+    }
+    if (twoFactorStatus == TwoFactorStatus::ENABLED) {
+        if (totpCode.empty()) {
+            return {AuthResult::TWO_FACTOR_REQUIRED,
+                    "Enter your authenticator code to restore your seed."};
+        }
+        AuthResponse totpResult = VerifyTwoFactorCodeInternal(username, totpCode);
+        if (!totpResult.success()) {
+            return totpResult;
+        }
+    }
+
     int userId = 0;
     try {
         auto userResult = GetUserRepo()->getUserByUsername(username);
@@ -1038,6 +1056,10 @@ AuthResponse RestoreFromSeed(const std::string& username, const std::string& mne
 
     // Parse + validate words
     auto words = SplitWordsNormalized(mnemonicText);
+    struct MnemonicWiper {
+        std::vector<std::string>& words;
+        ~MnemonicWiper() { Crypto::SecureWipeMnemonic(words); }
+    } wordsWiper{words};
     if (!(words.size() == 12 || words.size() == 24 || words.size() == 15 || words.size() == 18 ||
           words.size() == 21)) {
         return {AuthResult::INVALID_CREDENTIALS, "Mnemonic must be 12, 15, 18, 21, or 24 words."};
@@ -1062,6 +1084,7 @@ AuthResponse RestoreFromSeed(const std::string& username, const std::string& mne
     // Derive seed
     std::array<uint8_t, 64> seed{};
     if (!Crypto::BIP39_SeedFromMnemonic(words, passphrase, seed)) {
+        seed.fill(uint8_t(0));
         return {AuthResult::SYSTEM_ERROR, "Failed to derive seed from mnemonic."};
     }
 

@@ -85,8 +85,9 @@ AuthResponse AuthManager::RevealSeed(const std::string& username, const std::str
 AuthResponse AuthManager::RestoreFromSeed(const std::string& username,
                                           const std::string& mnemonicText,
                                           const std::string& passphrase,
-                                          const std::string& passwordForReauth) {
-    return Auth::RestoreFromSeed(username, mnemonicText, passphrase, passwordForReauth);
+                                          const std::string& passwordForReauth,
+                                          const std::string& totpCode) {
+    return Auth::RestoreFromSeed(username, mnemonicText, passphrase, passwordForReauth, totpCode);
 }
 
 AuthResponse AuthManager::VerifyTwoFactorCode(const std::string& username,
@@ -127,11 +128,11 @@ void AuthManager::LogoutUser(const std::string& sessionId) {
     sessionManager_.invalidateSession(sessionId);
 }
 
-UserSession* AuthManager::getSession(const std::string& sessionId) {
-    if (sessionManager_.validateSession(sessionId)) {
-        return sessionManager_.getSession(sessionId);
+std::optional<UserSession> AuthManager::getSession(const std::string& sessionId) {
+    if (!sessionManager_.validateSession(sessionId)) {
+        return std::nullopt;
     }
-    return nullptr;
+    return sessionManager_.getSession(sessionId);
 }
 
 }  // namespace Auth

@@ -65,7 +65,8 @@ AuthResponse RevealSeed(const std::string& username, const std::string& password
                         const std::string& totpCode = "");
 
 AuthResponse RestoreFromSeed(const std::string& username, const std::string& mnemonicText,
-                             const std::string& passphrase, const std::string& passwordForReauth);
+                             const std::string& passphrase, const std::string& passwordForReauth,
+                             const std::string& totpCode = "");
 
 // Rate limiting management
 void ClearRateLimit(const std::string& identifier);

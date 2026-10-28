@@ -21,12 +21,13 @@ class AuthManager {
                             const std::string& totpCode = "");
     AuthResponse RestoreFromSeed(const std::string& username, const std::string& mnemonicText,
                                  const std::string& passphrase,
-                                 const std::string& passwordForReauth);
+                                 const std::string& passwordForReauth,
+                                 const std::string& totpCode = "");
     AuthResponse VerifyTwoFactorCode(const std::string& username, const std::string& totpCode,
                                      const std::string& preAuthToken);
     void LogoutUser(const std::string& sessionId);
     void cleanupSessions();
-    UserSession* getSession(const std::string& sessionId);
+    std::optional<UserSession> getSession(const std::string& sessionId);
 
   private:
     AuthManager();
