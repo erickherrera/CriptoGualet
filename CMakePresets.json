@@ -92,6 +92,38 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "macos-base",
+      "hidden": true,
+      "inherits": "vcpkg-base",
+      "generator": "Ninja",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "11.0"
+      }
+    },
+    {
+      "name": "macos-dbg",
+      "displayName": "macOS Debug",
+      "description": "macOS build using vcpkg and Ninja.",
+      "inherits": "macos-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "macos-rel",
+      "displayName": "macOS Release",
+      "description": "macOS build using vcpkg and Ninja.",
+      "inherits": "macos-dbg",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     }
   ],
   "buildPresets": [
@@ -114,6 +146,14 @@
     {
       "name": "linux-rel",
       "configurePreset": "linux-rel"
+    },
+    {
+      "name": "macos-dbg",
+      "configurePreset": "macos-dbg"
+    },
+    {
+      "name": "macos-rel",
+      "configurePreset": "macos-rel"
     }
   ],
   "testPresets": [
@@ -157,6 +197,30 @@
     {
       "name": "linux-rel",
       "configurePreset": "linux-rel",
+      "filter": {
+        "include": {
+          "name": "test_session_consolidated|test_repository_consolidated|test_signing_robustness|test_blockcypher_api"
+        }
+      }
+    },
+    {
+      "name": "macos-dbg",
+      "configurePreset": "macos-dbg",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "name": "test_session_consolidated|test_repository_consolidated|test_signing_robustness|test_blockcypher_api"
+        }
+      }
+    },
+    {
+      "name": "macos-rel",
+      "configurePreset": "macos-rel",
+      "output": {
+        "outputOnFailure": true
+      },
       "filter": {
         "include": {
           "name": "test_session_consolidated|test_repository_consolidated|test_signing_robustness|test_blockcypher_api"

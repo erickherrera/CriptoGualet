@@ -42,6 +42,8 @@ cmake_install.cmake
 Makefile
 *.cmake
 !CMakeLists.txt
+# Project-owned CMake scripts (cmake/ResetDatabase.cmake etc.) must be tracked
+!cmake/*.cmake
 
 # Keep compile_commands.json in root for clangd, but ignore in build dirs
 # Root compile_commands.json is copied from build dir by CMake Tools

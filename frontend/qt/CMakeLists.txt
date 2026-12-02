@@ -4,7 +4,9 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
   set(CMAKE_AUTOMOC ON)
   set(CMAKE_AUTORCC ON)
 
-  add_executable(CriptoGualetQt WIN32
+  # Sources (../../resources/app.rc is Windows-only; an .rc file is not
+  # compilable on Linux/macOS)
+  set(CRIPTO_GUALET_QT_SOURCES
     "../../src/CriptoGualetQt.cpp"
     "QtLoginUI.cpp"
     "QtWalletUI.cpp"
@@ -42,8 +44,16 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
     "include/LoadingOverlay.h"
     "include/CriptoGualetQt.h"
     "../../resources/resources.qrc"
-    "../../resources/app.rc"
   )
+
+  if(WIN32)
+    list(APPEND CRIPTO_GUALET_QT_SOURCES "../../resources/app.rc")
+  endif()
+
+  # MACOSX_BUNDLE is ignored on non-Apple platforms; on macOS it produces
+  # CriptoGualetQt.app (required by the APPLE packaging branch below and by
+  # CPack DragNDrop).
+  add_executable(CriptoGualetQt WIN32 MACOSX_BUNDLE ${CRIPTO_GUALET_QT_SOURCES})
 
   set(QT_LINK_LIBRARIES
     Auth
@@ -91,6 +101,18 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
     ${Qt6Network_INCLUDE_DIRS}
     ${Qt6Concurrent_INCLUDE_DIRS}
   )
+
+  # macOS bundle metadata (used to generate CriptoGualetQt.app/Info.plist)
+  if(APPLE)
+    set_target_properties(CriptoGualetQt PROPERTIES
+      MACOSX_BUNDLE_GUI_IDENTIFIER "com.criptogualet.CriptoGualet"
+      MACOSX_BUNDLE_BUNDLE_NAME "CriptoGualet"
+      MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_LONG_VERSION_STRING "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_COPYRIGHT "Copyright (c) CriptoGualet Team"
+    )
+  endif()
 
   # Cross-platform compiler flags with security for Qt target
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT WIN32)
@@ -165,8 +187,12 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
   # transitive dependencies are correctly bundled and discoverable at runtime.
 
   # 1. Install the main executable
-  install(TARGETS CriptoGualetQt 
-          RUNTIME DESTINATION bin 
+  #    - On macOS the executable is a bundle (CriptoGualetQt.app) staged at the
+  #      install root for CPack DragNDrop; on other platforms a plain binary in
+  #      ${CMAKE_INSTALL_BINDIR} (bin).
+  install(TARGETS CriptoGualetQt
+          BUNDLE DESTINATION .
+          RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
           COMPONENT Runtime)
 
   # 2. Install Assets (BIP39 wordlists, etc.)
@@ -187,7 +213,7 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
   if(EXISTS "${ASSETS_SOURCE_DIR}")
     message(STATUS "Installing assets from: ${ASSETS_SOURCE_DIR}")
     install(DIRECTORY "${ASSETS_SOURCE_DIR}/"
-            DESTINATION bin/assets
+            DESTINATION ${CMAKE_INSTALL_BINDIR}/assets
             COMPONENT Runtime
             FILES_MATCHING 
             PATTERN "*.txt"
@@ -207,12 +233,12 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../assets")
       message(STATUS "Found assets at alternative location, using that instead")
       install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/"
-              DESTINATION bin/assets
+              DESTINATION ${CMAKE_INSTALL_BINDIR}/assets
               COMPONENT Runtime)
     elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets")
       message(STATUS "Found assets in frontend/qt/assets, using that")
       install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/"
-              DESTINATION bin/assets
+              DESTINATION ${CMAKE_INSTALL_BINDIR}/assets
               COMPONENT Runtime)
     endif()
   endif()
@@ -243,7 +269,24 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
     
     # Step 1: Run windeployqt for Qt-specific deployment
     # windeployqt handles Qt plugins (platforms, imageformats, styles, etc.) and Qt DLLs
+    #
+    # Resolve the tool: the vcpkg toolchain exports WINDEPLOYQT_EXECUTABLE.
+    # (This previously checked QT_DEPLOYQT_EXECUTABLE, a variable nothing ever
+    # set, so the windeployqt step silently never ran and deployment relied
+    # entirely on the manual DLL list below.)
+    if(NOT QT_DEPLOYQT_EXECUTABLE)
+      if(WINDEPLOYQT_EXECUTABLE)
+        set(QT_DEPLOYQT_EXECUTABLE "${WINDEPLOYQT_EXECUTABLE}")
+      else()
+        find_program(QT_DEPLOYQT_EXECUTABLE
+          NAMES windeployqt
+          HINTS "${Qt6_DIR}/../../../bin"
+          DOC "windeployqt deployment tool")
+      endif()
+    endif()
+
     if(QT_DEPLOYQT_EXECUTABLE)
+      message(STATUS "windeployqt: ${QT_DEPLOYQT_EXECUTABLE}")
       install(CODE "
         set(DEPLOYQT_EXE \"${QT_DEPLOYQT_EXECUTABLE}\")
         set(INSTALL_BIN_DIR \"\${CMAKE_INSTALL_PREFIX}/bin\")
@@ -540,33 +583,49 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
     # -----------------------------------------------------------------------------
     # macOS Bundle Handling
     # -----------------------------------------------------------------------------
-    # On macOS, we create an app bundle and use fixup_bundle to handle @rpath
-    # and @executable_path references properly.
-    
+    # On macOS, the executable target has MACOSX_BUNDLE set (see target
+    # definition above), so installing the RUNTIME places CriptoGualetQt.app
+    # at the install root (BUNDLE DESTINATION "."). fixup_bundle then
+    # rewrites @rpath/@executable_path references and copies the Qt
+    # frameworks/libraries into the bundle.
     install(CODE "
       include(BundleUtilities)
-      
-      set(BUNDLE_PATH \"\${CMAKE_INSTALL_PREFIX}/bin/CriptoGualetQt.app\")
-      
+
+      set(BUNDLE_PATH \"\${CMAKE_INSTALL_PREFIX}/CriptoGualetQt.app\")
+
       if(EXISTS \"\${BUNDLE_PATH}\")
-        set(SEARCH_DIRS 
+        set(SEARCH_DIRS
           \"${Qt6_DIR}/../../../lib\"
           \"/usr/local/lib\"
           \"/opt/homebrew/lib\"
         )
-        
+
         fixup_bundle(\"\${BUNDLE_PATH}\" \"\" \"\${SEARCH_DIRS}\")
+        message(STATUS \"fixup_bundle completed for \${BUNDLE_PATH}\")
+      else()
+        message(WARNING \"Expected app bundle not found: \${BUNDLE_PATH}\")
       endif()
     " COMPONENT Runtime)
     
-  elseif(UNIX)
+  elseif(UNIX AND NOT APPLE)
     # -----------------------------------------------------------------------------
     # Linux Handling
     # -----------------------------------------------------------------------------
-    # On Linux, RPATH settings (configured in root CMakeLists.txt) handle most cases.
-    # We use fixup_bundle to verify and copy any missing vcpkg libraries and install Qt6 plugins
-    # to the application's lib directory for relocatable packaging without requiring root permissions.
-    
+    # On Linux, RPATH settings (root CMakeLists.txt, applied before targets are
+    # created) make the binary relocatable, and qt.conf (installed next to the
+    # executable below) points Qt at the bundled plugins via a path RELATIVE to
+    # the executable - so no wrapper script or QT_PLUGIN_PATH env hack is
+    # needed, and the package works from any install prefix (TGZ included).
+    # fixup_bundle runs as a verification/safety net for vcpkg libraries.
+
+    set(QT_CONF_FILE "${CMAKE_CURRENT_BINARY_DIR}/qt.conf")
+    file(WRITE "${QT_CONF_FILE}"
+      "[Paths]\n"
+      "Plugins=../${CMAKE_INSTALL_LIBDIR}/criptogualet/plugins\n")
+    install(FILES "${QT_CONF_FILE}"
+            DESTINATION ${CMAKE_INSTALL_BINDIR}
+            COMPONENT Runtime)
+
     install(CODE "
       include(BundleUtilities)
       
