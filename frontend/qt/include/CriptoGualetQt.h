@@ -22,6 +22,7 @@
 #include <QStackedWidget>
 #include <QVBoxLayout>
 #include <memory>
+#include <optional>
 
 class QtLoginUI;
 class QtWalletUI;
@@ -90,6 +91,7 @@ class CriptoGualetQt : public QMainWindow {
     QtSidebar* m_sidebar;
     QtThemeManager* m_themeManager;
     LoadingOverlay* m_loadingOverlay;
+    std::optional<ThemeType> m_pendingTheme;
     QString m_currentSessionId;
     std::unique_ptr<WalletAPI::SimpleWallet> m_wallet;
     std::unique_ptr<WalletAPI::EthereumWallet> m_ethereumWallet;  // PHASE 1 FIX

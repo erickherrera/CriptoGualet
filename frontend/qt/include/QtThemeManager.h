@@ -2,11 +2,18 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QEvent>
 #include <QFont>
+#include <QHash>
 #include <QObject>
+#include <QPalette>
+#include <QPointer>
 #include <QString>
+#include <QWidget>
+#include <array>
+#include <functional>
 
-enum class ThemeType { DARK, LIGHT, CRYPTO_DARK, CRYPTO_LIGHT };
+enum class ThemeType { DARK = 0, LIGHT = 1, CRYPTO_DARK = 2, CRYPTO_LIGHT = 3 };
 
 class QtThemeManager : public QObject {
     Q_OBJECT
@@ -16,9 +23,37 @@ class QtThemeManager : public QObject {
 
     void applyTheme(ThemeType theme);
     void applyTheme(const QString& themeName);
+    void ensureApplicationStyleApplied();
+
     ThemeType getCurrentTheme() const {
         return m_currentTheme;
     }
+    bool isDarkTheme() const {
+        return m_currentTheme == ThemeType::DARK || m_currentTheme == ThemeType::CRYPTO_DARK;
+    }
+    quint64 themeRevision() const {
+        return m_themeRevision;
+    }
+    QPalette currentPalette() const;
+
+    /**
+     * Visibility-aware lazy theme subscription.
+     *
+     * When the theme changes:
+     *  - Visible widgets run applyCallback immediately inside the atomic repaint freeze.
+     *  - Hidden widgets (e.g. inactive QStackedWidget pages) do ZERO work during the switch
+     *    and automatically apply the latest theme on their next QEvent::Show before first paint.
+     *
+     * Ownership: automatically unregistered when widget is destroyed.
+     */
+    void registerThemedWidget(QWidget* widget, std::function<void()> applyCallback,
+                              bool alreadyApplied = true);
+
+    /**
+     * Sets a widget's stylesheet only if it differs from the current one, avoiding
+     * redundant QStyleSheetStyle re-parsing and repolishing.
+     */
+    static void applyStyleSheetIfChanged(QWidget* widget, const QString& styleSheet);
 
     // Color getters
     QColor primaryColor() const {
@@ -155,7 +190,7 @@ class QtThemeManager : public QObject {
         return m_monoFont;
     }
 
-    // Style sheet generators
+    // Cached style sheet getters (O(1) implicitly-shared QString copy after first build)
     QString getButtonStyleSheet() const;
     QString getOutlinedButtonStyleSheet() const;
     QString getLineEditStyleSheet() const;
@@ -169,19 +204,51 @@ class QtThemeManager : public QObject {
   signals:
     void themeChanged(ThemeType newTheme);
 
+  protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
   private:
+    static constexpr size_t kThemeCount = 4;
+
+    struct ThemeCache {
+        bool populated = false;
+        QPalette palette;
+        QString buttonStyleSheet;
+        QString outlinedButtonStyleSheet;
+        QString lineEditStyleSheet;
+        QString labelStyleSheet;
+        QString mainWindowStyleSheet;
+        QString cardStyleSheet;
+        QString messageStyleSheet;
+        QString errorMessageStyleSheet;
+        QString successMessageStyleSheet;
+    };
+
+    struct ThemedWidgetEntry {
+        QPointer<QWidget> widget;
+        std::function<void()> callback;
+        quint64 appliedRevision = 0;
+    };
+
     QtThemeManager(QObject* parent = nullptr);
     ~QtThemeManager() override = default;
     QtThemeManager(const QtThemeManager&) = delete;
     QtThemeManager& operator=(const QtThemeManager&) = delete;
 
-    void setupDarkTheme();
-    void setupLightTheme();
-    void setupCryptoDarkTheme();
-    void setupCryptoLightTheme();
+    static size_t themeIndex(ThemeType theme);
+    void loadThemeTokens(ThemeType theme);
+    const ThemeCache& ensureThemeCache(ThemeType theme) const;
+    QPalette buildPalette() const;
     void updateApplicationStyle();
+    void applyThemeToVisibleWidgets();
 
     ThemeType m_currentTheme = ThemeType::CRYPTO_DARK;
+    quint64 m_themeRevision = 1;
+    bool m_applicationStyled = false;
+    QString m_lastAppliedAppStyleSheet;
+
+    mutable std::array<ThemeCache, kThemeCount> m_themeCaches;
+    QHash<QWidget*, ThemedWidgetEntry> m_themedWidgets;
 
     // Color scheme
     QColor m_primaryColor;

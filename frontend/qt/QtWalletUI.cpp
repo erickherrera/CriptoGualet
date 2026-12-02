@@ -137,10 +137,10 @@ QtWalletUI::QtWalletUI(QWidget* parent)
         self->fetchAllPrices();
     });
 
-    // Connect theme changed signal
+    // Register for visibility-aware theme updates (deferred while wallet page is hidden)
     if (m_themeManager) {
-        QObject::connect(m_themeManager, &QtThemeManager::themeChanged, this,
-                         &QtWalletUI::onThemeChanged);
+        m_themeManager->registerThemedWidget(
+            this, [this]() { onThemeChanged(); }, /*alreadyApplied=*/false);
     }
 }
 
@@ -838,26 +838,9 @@ void QtWalletUI::onSendOperationFinished(QFutureWatcher<SendOperationResult>* wa
 }
 
 void QtWalletUI::onThemeChanged() {
+    // Each QtExpandableWalletCard registers itself with QtThemeManager directly,
+    // so we only need to update the wallet page chrome here (avoids double-styling cards).
     applyTheme();
-    if (m_bitcoinWalletCard) {
-        m_bitcoinWalletCard->applyTheme();
-    }
-    if (m_litecoinWalletCard) {
-        m_litecoinWalletCard->applyTheme();
-    }
-    if (m_ethereumWalletCard) {
-        m_ethereumWalletCard->applyTheme();
-    }
-    // Apply theme to stablecoin cards
-    if (m_usdtWalletCard) {
-        m_usdtWalletCard->applyTheme();
-    }
-    if (m_usdcWalletCard) {
-        m_usdcWalletCard->applyTheme();
-    }
-    if (m_daiWalletCard) {
-        m_daiWalletCard->applyTheme();
-    }
 }
 
 // ============================================
@@ -1373,12 +1356,11 @@ void QtWalletUI::updateStyles() {
         return;
     }
 
-    try {
-        setStyleSheet(m_themeManager->getMainWindowStyleSheet());
-    } catch (...) {
-        // Ignore any stylesheet errors during initialization
-        return;
-    }
+    // Application-level MainWindow styles are already set on QApplication by QtThemeManager;
+    // avoid re-cascading the entire MainWindow stylesheet on this sub-page.
+    QtThemeManager::applyStyleSheetIfChanged(
+        this, QStringLiteral("QtWalletUI { background-color: %1; }")
+                  .arg(m_themeManager->backgroundColor().name()));
 
     (void)m_themeManager->surfaceColor().lightness();  // Suppress unused warning
 

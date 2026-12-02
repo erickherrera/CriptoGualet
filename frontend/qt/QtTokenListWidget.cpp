@@ -8,6 +8,9 @@ QtTokenListWidget::QtTokenListWidget(QtThemeManager* themeManager, QWidget* pare
     : QWidget(parent), m_themeManager(themeManager) {
     setupUI();
     applyTheme();
+    if (m_themeManager) {
+        m_themeManager->registerThemedWidget(this, [this]() { applyTheme(); });
+    }
     setEmptyMessage("No tokens imported yet.\nClick 'Import Token' to add your first ERC20 token.");
 }
 

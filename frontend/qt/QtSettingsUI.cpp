@@ -89,9 +89,12 @@ QtSettingsUI::QtSettingsUI(QWidget* parent)
       m_hardwareXpubDisplay(nullptr) {
     setupUI();
     applyTheme();
+    update2FAStatus();
 
-    // Connect to theme changes
-    connect(m_themeManager, &QtThemeManager::themeChanged, this, &QtSettingsUI::applyTheme);
+    // Register for visibility-aware theme updates (hidden pages defer work until shown)
+    if (m_themeManager) {
+        m_themeManager->registerThemedWidget(this, [this]() { applyTheme(); });
+    }
 }
 
 void QtSettingsUI::setRepositories(Repository::UserRepository* userRepository,
@@ -950,15 +953,15 @@ void QtSettingsUI::updateScrollAreaWidth() {
 void QtSettingsUI::applyTheme() {
     updateStyles();
 
-    ThemeType currentTheme = m_themeManager->getCurrentTheme();
-    int newIndex = m_themeSelector->findData(static_cast<int>(currentTheme));
-    if (m_themeSelector->currentIndex() != newIndex) {
-        m_themeSelector->blockSignals(true);
-        m_themeSelector->setCurrentIndex(newIndex);
-        m_themeSelector->blockSignals(false);
+    if (m_themeManager && m_themeSelector) {
+        ThemeType currentTheme = m_themeManager->getCurrentTheme();
+        int newIndex = m_themeSelector->findData(static_cast<int>(currentTheme));
+        if (m_themeSelector->currentIndex() != newIndex) {
+            m_themeSelector->blockSignals(true);
+            m_themeSelector->setCurrentIndex(newIndex);
+            m_themeSelector->blockSignals(false);
+        }
     }
-
-    update2FAStatus();
 }
 
 void QtSettingsUI::updateStyles() {

@@ -58,7 +58,9 @@ QtLoginUI::QtLoginUI(QWidget* parent)
     setupUI();
     applyTheme();
 
-    connect(m_themeManager, &QtThemeManager::themeChanged, this, &QtLoginUI::onThemeChanged);
+    if (m_themeManager) {
+        m_themeManager->registerThemedWidget(this, [this]() { onThemeChanged(); });
+    }
 }
 
 void QtLoginUI::setupUI() {

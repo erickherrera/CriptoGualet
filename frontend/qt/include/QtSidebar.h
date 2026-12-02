@@ -2,10 +2,13 @@
 
 #include <QGraphicsOpacityEffect>
 #include <QLabel>
+#include <QMap>
+#include <QPointer>
 #include <QPropertyAnimation>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <array>
 
 class QtThemeManager;
 
@@ -16,9 +19,14 @@ class QtSidebar : public QWidget {
   public:
     enum class Page { Wallet, TopCryptos, Settings, None };
     explicit QtSidebar(QtThemeManager* themeManager, QWidget* parent = nullptr);
-    ~QtSidebar() override = default;
+    ~QtSidebar() override;
 
     void toggleSidebar();
+    void setExpanded(bool expanded, bool animated = true);
+    bool isExpanded() const {
+        return m_isExpanded;
+    }
+
     void applyTheme();
     void setSelectedPage(Page page);
     void setSidebarWidth(int width);
@@ -29,31 +37,41 @@ class QtSidebar : public QWidget {
     void navigateToTopCryptos();
     void signOutRequested();
     void sidebarWidthChanged(int width);
+    void expandedChanged(bool expanded);
 
   protected:
     bool eventFilter(QObject* obj, QEvent* event) override;
 
   private:
-    void setupUI();
-    void animateSidebar(bool expand);
-    void createNavigationButtons();
-    QIcon createColoredIcon(const QString& svgPath, const QColor& color);
-    void showHoverLabel(const QString& text, int yPos, bool isSignOut = false);
-    void hideHoverLabel();
-    void updateLabelsVisibility(bool visible);
-    void setShadowsEnabled(bool enabled);
-    void cacheIcons();
-    void setupTextOpacityEffects();
-    void animateTextOpacity(qreal targetOpacity, int duration = 150, int delay = 0);
-    void animateHoverLabelOpacity(qreal targetOpacity);
-    void stopActiveTextAnimations();
-    void createOpacityAnimation(QGraphicsOpacityEffect* effect, qreal targetOpacity, int duration,
-                                int delay = 0);
+    struct NavItem {
+        QPushButton* button = nullptr;
+        QLabel* iconLabel = nullptr;
+        QLabel* textLabel = nullptr;
+        QGraphicsOpacityEffect* textOpacity = nullptr;
+        QString labelText;
+        bool isSignOut = false;
+    };
 
     struct IconPair {
         QPixmap active;
         QPixmap inactive;
     };
+
+    void setupUI();
+    void animateSidebar(bool expand);
+    void createNavigationButtons();
+    NavItem createNavButton(const QString& labelText, const QString& iconObjectName,
+                            const QString& textObjectName, const QString& cssClass,
+                            bool isSignOut = false);
+    void syncLabelsToWidth(int currentWidth);
+    void updateToggleTooltip();
+
+    QIcon createColoredIcon(const QString& svgPath, const QColor& color);
+    void showHoverLabel(const QString& text, QPushButton* anchorButton, bool isSignOut = false);
+    void hideHoverLabel(bool immediate = false);
+    void animateHoverLabelOpacity(qreal targetOpacity);
+    void cacheIcons();
+
     QMap<Page, IconPair> m_iconCache;
 
     QtThemeManager* m_themeManager;
@@ -62,32 +80,27 @@ class QtSidebar : public QWidget {
     QVBoxLayout* m_navLayout;
 
     QPushButton* m_menuButton;
-    QPushButton* m_walletButton;
-    QPushButton* m_topCryptosButton;
-    QPushButton* m_settingsButton;
-    QPushButton* m_signOutButton;
+    QLabel* m_menuIconLabel;
+
+    NavItem m_walletItem;
+    NavItem m_topCryptosItem;
+    NavItem m_settingsItem;
+    NavItem m_signOutItem;
 
     QPropertyAnimation* m_widthAnimation;
     QPropertyAnimation* m_hoverFadeAnimation;
-    QList<QPropertyAnimation*> m_activeTextAnimations;
     QMetaObject::Connection m_hoverFadeFinishedConn;
 
-    QLabel* m_hoverLabel;
-
-    QGraphicsOpacityEffect* m_walletTextOpacity;
-    QGraphicsOpacityEffect* m_topCryptosTextOpacity;
-    QGraphicsOpacityEffect* m_settingsTextOpacity;
-    QGraphicsOpacityEffect* m_signOutTextOpacity;
+    QPointer<QLabel> m_hoverLabel;
 
     bool m_isExpanded;
-    bool m_textVisible;
-    bool m_wasAnimatingExpand;
     Page m_selectedPage;
 
     static constexpr int COLLAPSED_WIDTH = 90;
     static constexpr int EXPANDED_WIDTH = 310;
     static constexpr int ICON_SIZE = 32;
     static constexpr int BUTTON_HEIGHT = 60;
-    static constexpr int TEXT_STAGGER_DELAY = 60;
-    static constexpr int TEXT_HIDE_ADVANCE = 30;
+    static constexpr int ANIMATION_DURATION_MS = 240;
+    static constexpr int MIN_ANIMATION_DURATION_MS = 80;
+    static constexpr qreal LABEL_SHOW_THRESHOLD = 0.15;
 };

@@ -924,114 +924,18 @@ void CriptoGualetQt::updateSidebarVisibility() {
 }
 
 void CriptoGualetQt::onThemeChanged() {
-    // Apply theme to all UI pages with null checks
-    if (m_loginUI)
-        m_loginUI->applyTheme();
-    if (m_walletUI)
-        m_walletUI->applyTheme();
-    if (m_settingsUI)
-        m_settingsUI->applyTheme();
-    if (m_topCryptosPage)
-        m_topCryptosPage->applyTheme();
-
-    // Apply theme to sidebar
-    if (m_sidebar) {
-        m_sidebar->applyTheme();
-    }
-
-    // Apply navbar styling
+    // Pages, sidebar, and cards register directly with QtThemeManager (visibility-aware),
+    // and QtThemeManager already applies QPalette + the unified application stylesheet
+    // (including QMainWindow, QMenuBar, QMenu, and QToolTip) inside an atomic repaint freeze.
     applyNavbarStyling();
-
-    // Force visual refresh of the entire UI
-    if (m_centralWidget) {
-        m_centralWidget->update();
-    }
-    update();
 }
 
 void CriptoGualetQt::applyNavbarStyling() {
-    // Apply main window stylesheet (includes navbar styles)
+    // Ensure the unified application palette and stylesheet (which cover QMainWindow,
+    // QMenuBar, QMenu, and navbar chrome) are applied without redundantly re-applying
+    // a duplicate stylesheet onto this QMainWindow.
     if (m_themeManager) {
-        setStyleSheet(m_themeManager->getMainWindowStyleSheet());
-    }
-
-    // Style menu bar with theme-appropriate colors
-    if (m_themeManager && menuBar()) {
-        QString bgColor = m_themeManager->backgroundColor().name();
-        QString textColor = m_themeManager->textColor().name();
-        QString accentColor = m_themeManager->accentColor().name();
-        QString accentColorDarker = m_themeManager->accentColor().darker(110).name();
-        QString surfaceColor = m_themeManager->surfaceColor().name();
-        QString secondaryColor = m_themeManager->secondaryColor().name();
-
-        // Fallback to a distinct color if any color name is empty
-        if (bgColor.isEmpty()) {
-            qWarning() << "backgroundColor is empty!";
-            bgColor = "#FF00FF";
-        }
-        if (textColor.isEmpty()) {
-            qWarning() << "textColor is empty!";
-            textColor = "#FF00FF";
-        }
-        if (accentColor.isEmpty()) {
-            qWarning() << "accentColor is empty!";
-            accentColor = "#FF00FF";
-        }
-        if (accentColorDarker.isEmpty()) {
-            qWarning() << "accentColorDarker is empty!";
-            accentColorDarker = "#FF00FF";
-        }
-        if (surfaceColor.isEmpty()) {
-            qWarning() << "surfaceColor is empty!";
-            surfaceColor = "#FF00FF";
-        }
-        if (secondaryColor.isEmpty()) {
-            qWarning() << "secondaryColor is empty!";
-            secondaryColor = "#FF00FF";
-        }
-
-        QString menuBarStyle = QString(R"(
-            QMenuBar {
-                background-color: %1;
-                color: %2;
-                border: none;
-                padding: 2px;
-            }
-            QMenuBar::item {
-                background-color: transparent;
-                color: %2;
-                padding: 4px 10px;
-                border-radius: 4px;
-            }
-            QMenuBar::item:selected {
-                background-color: %3;
-            }
-            QMenuBar::item:pressed {
-                background-color: %4;
-            }
-            QMenu {
-                background-color: %5;
-                color: %2;
-                border: 1px solid %6;
-                border-radius: 4px;
-                padding: 4px;
-            }
-            QMenu::item {
-                padding: 6px 20px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: %3;
-            }
-        )")
-                                   .arg(bgColor)
-                                   .arg(textColor)
-                                   .arg(accentColor)
-                                   .arg(accentColorDarker)
-                                   .arg(surfaceColor)
-                                   .arg(secondaryColor);
-
-        menuBar()->setStyleSheet(menuBarStyle);
+        m_themeManager->ensureApplicationStyleApplied();
     }
 }
 
@@ -1122,25 +1026,52 @@ void CriptoGualetQt::applyBitcoinProviderSettingsFromValues(
 }
 
 void CriptoGualetQt::changeTheme(ThemeType theme) {
-    if (m_loadingOverlay) {
-        m_loadingOverlay->show();
-        m_loadingOverlay->raise();
+    if (!m_themeManager) {
+        return;
     }
 
-    // Use a small delay to allow the loading overlay to render before blocking the UI thread with
-    // theme application
-    QTimer::singleShot(100, this, [this, theme]() {
-        if (m_themeManager) {
-            m_themeManager->applyTheme(theme);
-        }
+    // No-op if the requested theme is already active and no transition is in progress.
+    if ((!m_loadingOverlay || !m_loadingOverlay->isTransitioning()) &&
+        m_themeManager->getCurrentTheme() == theme) {
+        return;
+    }
 
-        // Keep the overlay for a short duration after theme is applied for a smoother feel
-        QTimer::singleShot(500, this, [this]() {
-            if (m_loadingOverlay) {
-                m_loadingOverlay->hide();
+    if (!m_loadingOverlay) {
+        m_themeManager->applyTheme(theme);
+        return;
+    }
+
+    // Coalesce rapid theme switches instead of overlapping animations.
+    if (m_loadingOverlay->isTransitioning()) {
+        m_pendingTheme = theme;
+        return;
+    }
+
+    m_pendingTheme.reset();
+    m_loadingOverlay->setAccentColor(m_themeManager->accentColor());
+
+    QPointer<CriptoGualetQt> self(this);
+    m_loadingOverlay->runTransition(
+        QStringLiteral("Applying theme..."),
+        [self, theme]() {
+            if (!self || !self->m_themeManager) {
+                return;
+            }
+            self->m_themeManager->applyTheme(theme);
+            if (self->m_loadingOverlay) {
+                self->m_loadingOverlay->setAccentColor(self->m_themeManager->accentColor());
+            }
+        },
+        [self]() {
+            if (!self || !self->m_pendingTheme.has_value()) {
+                return;
+            }
+            const ThemeType nextTheme = *self->m_pendingTheme;
+            self->m_pendingTheme.reset();
+            if (self->m_themeManager && self->m_themeManager->getCurrentTheme() != nextTheme) {
+                self->changeTheme(nextTheme);
             }
         });
-    });
 }
 
 int main(int argc, char* argv[]) {

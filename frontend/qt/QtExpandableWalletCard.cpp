@@ -37,10 +37,9 @@ QtExpandableWalletCard::QtExpandableWalletCard(QtThemeManager* themeManager, QWi
                 &QtExpandableWalletCard::onIconDownloaded);
     }
 
-    // Connect to theme changes to update styling dynamically
+    // Register for visibility-aware theme updates (deferred while wallet page is hidden)
     if (m_themeManager) {
-        connect(m_themeManager, &QtThemeManager::themeChanged, this,
-                &QtExpandableWalletCard::onThemeChanged);
+        m_themeManager->registerThemedWidget(this, [this]() { onThemeChanged(); });
     }
 }
 

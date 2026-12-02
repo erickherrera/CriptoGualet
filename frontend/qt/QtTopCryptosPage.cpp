@@ -443,8 +443,10 @@ QtTopCryptosPage::QtTopCryptosPage(QWidget* parent)
             &QFutureWatcher<std::vector<PriceService::CryptoPriceData>>::finished, this,
             &QtTopCryptosPage::onTopCryptosFetched);
 
-    // Connect to theme changes
-    connect(m_themeManager, &QtThemeManager::themeChanged, this, &QtTopCryptosPage::applyTheme);
+    // Register for visibility-aware theme updates (hidden page + cards defer work until shown)
+    if (m_themeManager) {
+        m_themeManager->registerThemedWidget(this, [this]() { applyTheme(); });
+    }
 
     // Connect refresh timer (auto-refresh every 60 seconds)
     connect(m_refreshTimer, &QTimer::timeout, this, &QtTopCryptosPage::onAutoRefreshTimer);
