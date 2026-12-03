@@ -973,17 +973,17 @@ void QtWalletUI::onImportTokenClicked() {
         return;
     }
 
-    // Create and show the import dialog
-    QtTokenImportDialog* dialog = new QtTokenImportDialog(this);
-    dialog->setThemeManager(m_themeManager);
-    dialog->setEthereumWallet(m_ethereumWallet);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    // Create and show the import dialog. Use a stack-owned dialog so its
+    // result remains valid after exec() returns.
+    QtTokenImportDialog dialog(this);
+    dialog.setThemeManager(m_themeManager);
+    dialog.setEthereumWallet(m_ethereumWallet);
 
-    if (dialog->exec() != QDialog::Accepted) {
+    if (dialog.exec() != QDialog::Accepted) {
         return;
     }
 
-    auto importData = dialog->getImportData();
+    auto importData = dialog.getImportData();
     if (!importData.has_value()) {
         return;
     }

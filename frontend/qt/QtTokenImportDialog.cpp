@@ -3,6 +3,7 @@
 
 #include <QTimer>
 #include <QtConcurrent/QtConcurrent>
+#include <algorithm>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGraphicsDropShadowEffect>
@@ -32,17 +33,26 @@ QtTokenImportDialog::QtTokenImportDialog(QWidget* parent)
       m_importButton(nullptr),
       m_cancelButton(nullptr) {
     setModal(true);
-
-    // Resize to the entire screen for a fullscreen overlay effect
-    if (auto* screen = QGuiApplication::primaryScreen()) {
-        this->resize(screen->size());
-    } else if (parent) {
-        this->resize(parent->size());  // Fallback to parent size
-    }
+    setWindowModality(Qt::WindowModal);
 
     // Remove default window decorations and enable translucency for a modern, floating card look
     setWindowFlags(Qt::FramelessWindowHint | Qt::Dialog);
     setAttribute(Qt::WA_TranslucentBackground);
+
+    // Cover the application window that owns this dialog, not the entire
+    // primary screen. On multi-monitor or windowed setups a screen-sized
+    // overlay can open outside the wallet window.
+    QWidget* ownerWindow = parent ? parent->window() : nullptr;
+    if (ownerWindow && ownerWindow->width() > 0 && ownerWindow->height() > 0) {
+        this->resize(ownerWindow->size());
+        this->move(ownerWindow->mapToGlobal(QPoint(0, 0)));
+    } else if (auto* screen = QGuiApplication::primaryScreen()) {
+        const QRect availableGeometry = screen->availableGeometry();
+        this->resize(availableGeometry.size());
+        this->move(availableGeometry.topLeft());
+    } else if (parent) {
+        this->resize(parent->size());
+    }
 
     setupUI();
 
@@ -85,14 +95,12 @@ void QtTokenImportDialog::setupUI() {
     QFrame* card = new QFrame(this);
     card->setObjectName("card");
 
-    // Make the card responsive
-    card->setMinimumWidth(500);
-    if (auto* screen = QGuiApplication::primaryScreen()) {
-        int screenWidth = screen->size().width();
-        card->setMaximumWidth(std::min(800, screenWidth / 2));
-    } else {
-        card->setMaximumWidth(600);
-    }
+    // Make the card responsive to the dialog/owner window. A fixed 500px
+    // minimum can overflow when the wallet window is narrow.
+    const int availableWidth = std::max(320, width() - 48);
+    const int cardWidth = std::min(800, availableWidth);
+    card->setMinimumWidth(std::min(500, cardWidth));
+    card->setMaximumWidth(cardWidth);
 
     QVBoxLayout* cardLayout = new QVBoxLayout(card);
     cardLayout->setContentsMargins(24, 24, 24, 24);
