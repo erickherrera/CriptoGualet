@@ -1052,7 +1052,11 @@ void QtWalletUI::onImportTokenClicked() {
                 }
 
                 TokenCardData tokenData;
-                tokenData.contractAddress = tokenAddress;
+                tokenData.contractAddress =
+                    QString::fromStdString(importResult.token_info->contract_address);
+                if (tokenData.contractAddress.isEmpty()) {
+                    tokenData.contractAddress = tokenAddress;
+                }
                 tokenData.name = QString::fromStdString(importResult.token_info->name);
                 tokenData.symbol = QString::fromStdString(importResult.token_info->symbol);
                 tokenData.decimals = importResult.token_info->decimals;

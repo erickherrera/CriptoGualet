@@ -20,6 +20,9 @@ namespace {
 constexpr size_t kMaxResponseBytes = 8 * 1024 * 1024;
 constexpr size_t kMaxRawTransactionBytes = 1024 * 1024;
 constexpr uint32_t kMaxHistoryLimit = 1000;
+constexpr uint64_t kMaxGasLimit = 30000000ULL;
+constexpr size_t kMaxTokenSymbolLength = 32;
+constexpr size_t kMaxTokenNameLength = 128;
 constexpr char kMaxUint256[] =
     "115792089237316195423570985008687907853269984665640564039457584007913129639935";
 
@@ -48,15 +51,7 @@ bool IsValidEndpoint(const std::string& endpoint) {
 }
 
 bool IsValidEthereumAddress(const std::string& address) {
-    if (address.size() != 42 || address[0] != '0' || address[1] != 'x') {
-        return false;
-    }
-    for (size_t i = 2; i < address.size(); ++i) {
-        if (!std::isxdigit(static_cast<unsigned char>(address[i]))) {
-            return false;
-        }
-    }
-    return true;
+    return Crypto::IsValidAddressFormat(address, Crypto::ChainType::ETHEREUM);
 }
 
 bool IsZeroAddress(const std::string& address) {
@@ -131,6 +126,82 @@ bool DecimalLessOrEqual(const std::string& lhs, const std::string& rhs) {
     return lhs <= rhs;
 }
 
+std::optional<std::string> ParseUint256Decimal(const std::string& value) {
+    if (value.empty() || value.size() > 78 ||
+        !std::all_of(value.begin(), value.end(), [](unsigned char c) {
+            return std::isdigit(c) != 0;
+        })) {
+        return std::nullopt;
+    }
+
+    const size_t first_nonzero = value.find_first_not_of('0');
+    std::string normalized =
+        first_nonzero == std::string::npos ? "0" : value.substr(first_nonzero);
+    const size_t maxLength = sizeof(kMaxUint256) - 1;
+    if (normalized.size() > maxLength ||
+        (normalized.size() == maxLength && normalized.compare(kMaxUint256) > 0)) {
+        return std::nullopt;
+    }
+    return normalized;
+}
+
+bool IsSafeTokenText(const std::string& value, size_t max_length, bool allow_empty) {
+    if ((!allow_empty && value.empty()) || value.size() > max_length) {
+        return false;
+    }
+    for (unsigned char c : value) {
+        if (c < 0x20 || c == 0x7F || c == '<' || c == '>') {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<std::vector<uint8_t>> DecimalToBigEndian32(const std::string& decimal) {
+    if (!IsCanonicalUint256(decimal)) {
+        return std::nullopt;
+    }
+
+    std::vector<uint8_t> bytes(32, 0);
+    for (char c : decimal) {
+        uint32_t carry = static_cast<uint32_t>(c - '0');
+        for (int i = 31; i >= 0; --i) {
+            const uint32_t current = static_cast<uint32_t>(bytes[i]) * 10U + carry;
+            bytes[i] = static_cast<uint8_t>(current & 0xFF);
+            carry = current >> 8;
+        }
+        if (carry != 0) {
+            return std::nullopt;
+        }
+    }
+    return bytes;
+}
+
+std::optional<std::string> BuildERC20TransferData(const std::string& recipient_address,
+                                                  const std::string& amount_raw) {
+    if (!IsValidEthereumAddress(recipient_address) || IsZeroAddress(recipient_address) ||
+        !IsCanonicalUint256(amount_raw) || amount_raw == "0") {
+        return std::nullopt;
+    }
+
+    const auto amount = DecimalToBigEndian32(amount_raw);
+    const auto address = RLP::Encoder::HexToBytes(recipient_address);
+    if (!amount || address.size() != 20) {
+        return std::nullopt;
+    }
+
+    std::vector<uint8_t> data;
+    data.reserve(4 + 12 + 20 + 32);
+    data.push_back(0xA9);
+    data.push_back(0x05);
+    data.push_back(0x9C);
+    data.push_back(0xBB);
+    data.insert(data.end(), 12, 0x00);
+    data.insert(data.end(), address.begin(), address.end());
+    data.insert(data.end(), amount->begin(), amount->end());
+    return RLP::Encoder::BytesToHex(data);
+}
+
 bool IsValidPrivateKeyHex(const std::string& privateKey) {
     const std::string normalized = StripHexPrefix(privateKey);
     return IsHexString(normalized, 32, 32);
@@ -195,9 +266,10 @@ bool PrivateKeyMatchesAddress(const std::vector<uint8_t>& privateKey,
 bool IsValidSigningRequest(const std::string& from, const std::string& recipient,
                            const std::string& value, const std::string& privateKey,
                            uint64_t gasLimit, uint64_t chainId) {
-    return IsValidEthereumAddress(from) && IsValidEthereumAddress(recipient) &&
-           !IsZeroAddress(recipient) && IsCanonicalUint256(value) &&
-           IsValidPrivateKeyHex(privateKey) && gasLimit > 0 && chainId > 0;
+    return IsValidEthereumAddress(from) && !IsZeroAddress(from) &&
+           IsValidEthereumAddress(recipient) && !IsZeroAddress(recipient) &&
+           IsCanonicalUint256(value) && IsValidPrivateKeyHex(privateKey) && gasLimit > 0 &&
+           gasLimit <= kMaxGasLimit && chainId > 0;
 }
 
 }  // namespace
@@ -239,7 +311,8 @@ std::string EtherscanProvider::makeRequest(const std::string& endpoint,
         url += "&apikey=" + m_apiToken;
     }
 
-    cpr::Header headers{{"User-Agent", "CriptoGualet/1.0"}};
+    cpr::Header headers{{"Accept", "application/json"},
+                        {"User-Agent", "CriptoGualet/1.0"}};
     try {
         std::string response_body;
         cpr::WriteCallback writer{[&response_body](const std::string_view& data, intptr_t) {
@@ -269,7 +342,7 @@ std::string EtherscanProvider::makeRequest(const std::string& endpoint,
 }
 
 std::optional<AddressBalance> EtherscanProvider::GetAddressBalance(const std::string& address) {
-    if (!IsValidEthereumAddress(address)) {
+    if (!IsValidEthereumAddress(address) || IsZeroAddress(address)) {
         return std::nullopt;
     }
     std::string endpoint = "?module=account&action=balance&address=" + address + "&tag=latest";
@@ -281,14 +354,14 @@ std::optional<AddressBalance> EtherscanProvider::GetAddressBalance(const std::st
         json data = json::parse(response);
         if (data.value("status", "") == "1" && data.contains("result") &&
             data["result"].is_string()) {
-            const std::string balanceWei = data["result"].get<std::string>();
-            if (!IsDecimalString(balanceWei)) {
+            const auto balanceWei = ParseUint256Decimal(data["result"].get<std::string>());
+            if (!balanceWei) {
                 return std::nullopt;
             }
             AddressBalance balance;
             balance.address = address;
-            balance.balance_wei = balanceWei;
-            balance.balance_eth = EthereumClient::WeiToEth(balanceWei);
+            balance.balance_wei = *balanceWei;
+            balance.balance_eth = EthereumClient::WeiToEth(*balanceWei);
             return balance;
         }
     } catch (const std::exception&) {
@@ -298,7 +371,8 @@ std::optional<AddressBalance> EtherscanProvider::GetAddressBalance(const std::st
 
 std::optional<std::vector<Transaction>> EtherscanProvider::GetTransactionHistory(
     const std::string& address, uint32_t limit) {
-    if (!IsValidEthereumAddress(address) || limit == 0 || limit > kMaxHistoryLimit) {
+    if (!IsValidEthereumAddress(address) || IsZeroAddress(address) || limit == 0 ||
+        limit > kMaxHistoryLimit) {
         return std::nullopt;
     }
     std::string endpoint =
@@ -321,18 +395,21 @@ std::optional<std::vector<Transaction>> EtherscanProvider::GetTransactionHistory
                 tx.hash = tx_json.value("hash", "");
                 tx.from = tx_json.value("from", "");
                 tx.to = tx_json.value("to", "");
-                tx.value_wei = tx_json.value("value", "0");
-                tx.gas_price_wei = tx_json.value("gasPrice", "0");
-                tx.gas_used = tx_json.value("gasUsed", "0");
+                const auto valueWei = ParseUint256Decimal(tx_json.value("value", "0"));
+                const auto gasPriceWei = ParseUint256Decimal(tx_json.value("gasPrice", "0"));
+                const auto gasUsed = ParseUint256Decimal(tx_json.value("gasUsed", "0"));
                 tx.block_number = tx_json.value("blockNumber", "0");
                 tx.timestamp = tx_json.value("timeStamp", "0");
                 if (!IsTransactionHash(tx.hash) || !IsValidEthereumAddress(tx.from) ||
-                    (!tx.to.empty() && !IsValidEthereumAddress(tx.to)) ||
-                    !IsDecimalString(tx.value_wei) || !IsDecimalString(tx.gas_price_wei) ||
-                    !IsDecimalString(tx.gas_used) || !IsDecimalString(tx.block_number) ||
-                    !IsDecimalString(tx.timestamp)) {
+                    (!tx.to.empty() && !IsValidEthereumAddress(tx.to)) || !valueWei ||
+                    !gasPriceWei || !gasUsed || !IsDecimalString(tx.block_number) ||
+                    tx.block_number.size() > 20 || !IsDecimalString(tx.timestamp) ||
+                    tx.timestamp.size() > 20) {
                     continue;
                 }
+                tx.value_wei = *valueWei;
+                tx.gas_price_wei = *gasPriceWei;
+                tx.gas_used = *gasUsed;
                 tx.value_eth = EthereumClient::WeiToEth(tx.value_wei);
                 tx.is_error = (tx_json.value("isError", "0") == "1");
                 tx.status = tx_json.value("txreceipt_status", "1");
@@ -365,7 +442,10 @@ std::optional<GasPrice> EtherscanProvider::GetGasPrice() {
             gasPrice.fast_gas_price = result.value("FastGasPrice", "0");
             if (!IsDecimalString(gasPrice.safe_gas_price, true) ||
                 !IsDecimalString(gasPrice.propose_gas_price, true) ||
-                !IsDecimalString(gasPrice.fast_gas_price, true)) {
+                !IsDecimalString(gasPrice.fast_gas_price, true) ||
+                gasPrice.safe_gas_price.size() > 32 ||
+                gasPrice.propose_gas_price.size() > 32 ||
+                gasPrice.fast_gas_price.size() > 32) {
                 return std::nullopt;
             }
             return gasPrice;
@@ -376,7 +456,7 @@ std::optional<GasPrice> EtherscanProvider::GetGasPrice() {
 }
 
 std::optional<uint64_t> EtherscanProvider::GetTransactionCount(const std::string& address) {
-    if (!IsValidEthereumAddress(address)) {
+    if (!IsValidEthereumAddress(address) || IsZeroAddress(address)) {
         return std::nullopt;
     }
     std::string endpoint =
@@ -396,7 +476,7 @@ std::optional<uint64_t> EtherscanProvider::GetTransactionCount(const std::string
 }
 
 std::optional<TokenInfo> EtherscanProvider::GetTokenInfo(const std::string& contractAddress) {
-    if (!IsValidEthereumAddress(contractAddress)) {
+    if (!IsValidEthereumAddress(contractAddress) || IsZeroAddress(contractAddress)) {
         return std::nullopt;
     }
     std::string endpoint = "?module=token&action=tokeninfo&contractaddress=" + contractAddress;
@@ -416,6 +496,8 @@ std::optional<TokenInfo> EtherscanProvider::GetTokenInfo(const std::string& cont
             const std::string decimals = token_data.value("divisor", "0");
             if (!IsValidEthereumAddress(info.contract_address) ||
                 Lowercase(info.contract_address) != Lowercase(contractAddress) ||
+                !IsSafeTokenText(info.symbol, kMaxTokenSymbolLength, false) ||
+                !IsSafeTokenText(info.name, kMaxTokenNameLength, false) ||
                 !IsDecimalString(decimals) || decimals.size() > 3) {
                 return std::nullopt;
             }
@@ -432,7 +514,8 @@ std::optional<TokenInfo> EtherscanProvider::GetTokenInfo(const std::string& cont
 
 std::optional<std::string> EtherscanProvider::GetTokenBalance(const std::string& contractAddress,
                                                               const std::string& userAddress) {
-    if (!IsValidEthereumAddress(contractAddress) || !IsValidEthereumAddress(userAddress)) {
+    if (!IsValidEthereumAddress(contractAddress) || IsZeroAddress(contractAddress) ||
+        !IsValidEthereumAddress(userAddress) || IsZeroAddress(userAddress)) {
         return std::nullopt;
     }
     std::string endpoint =
@@ -446,10 +529,7 @@ std::optional<std::string> EtherscanProvider::GetTokenBalance(const std::string&
         json data = json::parse(response);
         if (data.value("status", "") == "1" && data.contains("result") &&
             data["result"].is_string()) {
-            const std::string balance = data["result"].get<std::string>();
-            if (IsDecimalString(balance)) {
-                return balance;
-            }
+            return ParseUint256Decimal(data["result"].get<std::string>());
         }
     } catch (const std::exception&) {
     }
@@ -524,7 +604,7 @@ void EthereumClient::ClearProviders() {
 }
 
 std::optional<AddressBalance> EthereumClient::GetAddressBalance(const std::string& address) {
-    if (!IsValidEthereumAddress(address)) {
+    if (!IsValidEthereumAddress(address) || IsZeroAddress(address)) {
         return std::nullopt;
     }
     for (auto& provider : m_providers) {
@@ -537,7 +617,8 @@ std::optional<AddressBalance> EthereumClient::GetAddressBalance(const std::strin
 
 std::optional<std::vector<Transaction>> EthereumClient::GetTransactionHistory(
     const std::string& address, uint32_t limit) {
-    if (!IsValidEthereumAddress(address) || limit == 0 || limit > kMaxHistoryLimit) {
+    if (!IsValidEthereumAddress(address) || IsZeroAddress(address) || limit == 0 ||
+        limit > kMaxHistoryLimit) {
         return std::nullopt;
     }
     for (auto& provider : m_providers) {
@@ -558,7 +639,7 @@ std::optional<GasPrice> EthereumClient::GetGasPrice() {
 }
 
 std::optional<uint64_t> EthereumClient::GetTransactionCount(const std::string& address) {
-    if (!IsValidEthereumAddress(address)) {
+    if (!IsValidEthereumAddress(address) || IsZeroAddress(address)) {
         return std::nullopt;
     }
     for (auto& provider : m_providers) {
@@ -570,7 +651,7 @@ std::optional<uint64_t> EthereumClient::GetTransactionCount(const std::string& a
 }
 
 std::optional<TokenInfo> EthereumClient::GetTokenInfo(const std::string& contractAddress) {
-    if (!IsValidEthereumAddress(contractAddress)) {
+    if (!IsValidEthereumAddress(contractAddress) || IsZeroAddress(contractAddress)) {
         return std::nullopt;
     }
     for (auto& provider : m_providers) {
@@ -583,7 +664,8 @@ std::optional<TokenInfo> EthereumClient::GetTokenInfo(const std::string& contrac
 
 std::optional<std::string> EthereumClient::GetTokenBalance(const std::string& contractAddress,
                                                            const std::string& userAddress) {
-    if (!IsValidEthereumAddress(contractAddress) || !IsValidEthereumAddress(userAddress)) {
+    if (!IsValidEthereumAddress(contractAddress) || IsZeroAddress(contractAddress) ||
+        !IsValidEthereumAddress(userAddress) || IsZeroAddress(userAddress)) {
         return std::nullopt;
     }
     for (auto& provider : m_providers) {
@@ -609,20 +691,18 @@ std::optional<std::string> EthereumClient::BroadcastTransaction(const std::strin
 std::optional<std::string> EthereumClient::CreateSignedTransaction(
     const std::string& from_address, const std::string& recipientAddress,
     const std::string& value_wei, const std::string& gas_price_wei, uint64_t gas_limit,
-    const std::string& private_key_hex, uint64_t chain_id) {
+    const std::string& private_key_hex, uint64_t chain_id, const std::string& data_hex) {
+    const std::string normalized_data = StripHexPrefix(data_hex);
     if (!IsValidSigningRequest(from_address, recipientAddress, value_wei, private_key_hex,
                                gas_limit, chain_id) ||
         !IsCanonicalUint256(gas_price_wei) ||
-        chain_id > ((std::numeric_limits<uint64_t>::max)() - 36) / 2) {
+        chain_id > ((std::numeric_limits<uint64_t>::max)() - 36) / 2 ||
+        (!normalized_data.empty() &&
+         !IsHexString(normalized_data, 1, kMaxRawTransactionBytes))) {
         return std::nullopt;
     }
 
-    auto nonce_opt = GetTransactionCount(from_address);
-    if (!nonce_opt) {
-        return std::nullopt;
-    }
-    const uint64_t nonce = *nonce_opt;
-
+    // Verify the key belongs to the sender before making any network request.
     auto private_key_opt = DecodePrivateKey(private_key_hex);
     if (!private_key_opt) {
         return std::nullopt;
@@ -633,13 +713,19 @@ std::optional<std::string> EthereumClient::CreateSignedTransaction(
         return std::nullopt;
     }
 
+    auto nonce_opt = GetTransactionCount(from_address);
+    if (!nonce_opt) {
+        return std::nullopt;
+    }
+    const uint64_t nonce = *nonce_opt;
+
     std::vector<std::vector<uint8_t>> tx_fields;
     tx_fields.push_back(RLP::Encoder::EncodeUInt(nonce));
     tx_fields.push_back(RLP::Encoder::EncodeDecimal(gas_price_wei));
     tx_fields.push_back(RLP::Encoder::EncodeUInt(gas_limit));
     tx_fields.push_back(RLP::Encoder::EncodeHex(recipientAddress));
     tx_fields.push_back(RLP::Encoder::EncodeDecimal(value_wei));
-    tx_fields.push_back(RLP::Encoder::EncodeBytes({}));
+    tx_fields.push_back(RLP::Encoder::EncodeHex(normalized_data));
     tx_fields.push_back(RLP::Encoder::EncodeUInt(chain_id));
     tx_fields.push_back(RLP::Encoder::EncodeBytes({}));
     tx_fields.push_back(RLP::Encoder::EncodeBytes({}));
@@ -663,7 +749,7 @@ std::optional<std::string> EthereumClient::CreateSignedTransaction(
     signed_fields.push_back(RLP::Encoder::EncodeUInt(gas_limit));
     signed_fields.push_back(RLP::Encoder::EncodeHex(recipientAddress));
     signed_fields.push_back(RLP::Encoder::EncodeDecimal(value_wei));
-    signed_fields.push_back(RLP::Encoder::EncodeBytes({}));
+    signed_fields.push_back(RLP::Encoder::EncodeHex(normalized_data));
     signed_fields.push_back(RLP::Encoder::EncodeUInt(v));
     signed_fields.push_back(RLP::Encoder::EncodeBytes(signature.r));
     signed_fields.push_back(RLP::Encoder::EncodeBytes(signature.s));
@@ -676,20 +762,17 @@ std::optional<std::string> EthereumClient::CreateEIP1559Transaction(
     const std::string& from_address, const std::string& recipientAddress,
     const std::string& value_wei, const std::string& max_fee_per_gas_wei,
     const std::string& max_priority_fee_per_gas_wei, uint64_t gas_limit,
-    const std::string& private_key_hex, uint64_t chain_id) {
+    const std::string& private_key_hex, uint64_t chain_id, const std::string& data_hex) {
+    const std::string normalized_data = StripHexPrefix(data_hex);
     if (!IsValidSigningRequest(from_address, recipientAddress, value_wei, private_key_hex,
                                gas_limit, chain_id) ||
         !IsCanonicalUint256(max_fee_per_gas_wei) ||
         !IsCanonicalUint256(max_priority_fee_per_gas_wei) ||
-        !DecimalLessOrEqual(max_priority_fee_per_gas_wei, max_fee_per_gas_wei)) {
+        !DecimalLessOrEqual(max_priority_fee_per_gas_wei, max_fee_per_gas_wei) ||
+        (!normalized_data.empty() &&
+         !IsHexString(normalized_data, 1, kMaxRawTransactionBytes))) {
         return std::nullopt;
     }
-
-    auto nonce_opt = GetTransactionCount(from_address);
-    if (!nonce_opt) {
-        return std::nullopt;
-    }
-    const uint64_t nonce = *nonce_opt;
 
     auto private_key_opt = DecodePrivateKey(private_key_hex);
     if (!private_key_opt) {
@@ -701,6 +784,12 @@ std::optional<std::string> EthereumClient::CreateEIP1559Transaction(
         return std::nullopt;
     }
 
+    auto nonce_opt = GetTransactionCount(from_address);
+    if (!nonce_opt) {
+        return std::nullopt;
+    }
+    const uint64_t nonce = *nonce_opt;
+
     std::vector<std::vector<uint8_t>> tx_fields;
     tx_fields.push_back(RLP::Encoder::EncodeUInt(chain_id));
     tx_fields.push_back(RLP::Encoder::EncodeUInt(nonce));
@@ -709,7 +798,7 @@ std::optional<std::string> EthereumClient::CreateEIP1559Transaction(
     tx_fields.push_back(RLP::Encoder::EncodeUInt(gas_limit));
     tx_fields.push_back(RLP::Encoder::EncodeHex(recipientAddress));
     tx_fields.push_back(RLP::Encoder::EncodeDecimal(value_wei));
-    tx_fields.push_back(RLP::Encoder::EncodeBytes({}));
+    tx_fields.push_back(RLP::Encoder::EncodeHex(normalized_data));
     tx_fields.push_back(RLP::Encoder::EncodeList({}));
 
     std::vector<uint8_t> rlp_fields = RLP::Encoder::EncodeList(tx_fields);
@@ -741,8 +830,51 @@ std::optional<std::string> EthereumClient::CreateEIP1559Transaction(
     return RLP::Encoder::BytesToHex(final_payload);
 }
 
+std::optional<std::string> EthereumClient::EncodeERC20TransferData(
+    const std::string& recipient_address, const std::string& amount_raw) {
+    return BuildERC20TransferData(recipient_address, amount_raw);
+}
+
+std::optional<std::string> EthereumClient::CreateERC20TransferTransaction(
+    const std::string& from_address, const std::string& contract_address,
+    const std::string& recipient_address, const std::string& amount_raw,
+    const std::string& gas_price_wei, uint64_t gas_limit,
+    const std::string& private_key_hex, uint64_t chain_id) {
+    if (!IsValidEthereumAddress(contract_address) || IsZeroAddress(contract_address) ||
+        amount_raw == "0") {
+        return std::nullopt;
+    }
+
+    const auto data = BuildERC20TransferData(recipient_address, amount_raw);
+    if (!data) {
+        return std::nullopt;
+    }
+    return CreateSignedTransaction(from_address, contract_address, "0", gas_price_wei, gas_limit,
+                                   private_key_hex, chain_id, *data);
+}
+
+std::optional<std::string> EthereumClient::CreateEIP1559ERC20TransferTransaction(
+    const std::string& from_address, const std::string& contract_address,
+    const std::string& recipient_address, const std::string& amount_raw,
+    const std::string& max_fee_per_gas_wei,
+    const std::string& max_priority_fee_per_gas_wei, uint64_t gas_limit,
+    const std::string& private_key_hex, uint64_t chain_id) {
+    if (!IsValidEthereumAddress(contract_address) || IsZeroAddress(contract_address) ||
+        amount_raw == "0") {
+        return std::nullopt;
+    }
+
+    const auto data = BuildERC20TransferData(recipient_address, amount_raw);
+    if (!data) {
+        return std::nullopt;
+    }
+    return CreateEIP1559Transaction(from_address, contract_address, "0", max_fee_per_gas_wei,
+                                    max_priority_fee_per_gas_wei, gas_limit, private_key_hex,
+                                    chain_id, *data);
+}
+
 bool EthereumClient::IsValidAddress(const std::string& address) {
-    return IsValidEthereumAddress(address);
+    return IsValidEthereumAddress(address) && !IsZeroAddress(address);
 }
 
 double EthereumClient::WeiToEth(const std::string& wei_str) {

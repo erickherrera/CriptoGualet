@@ -68,6 +68,9 @@ struct CreateTransactionResponse {
     // sent back unchanged with the signatures; the parsed tx above is for display.
     std::string raw_tx_json;
     std::vector<std::string> tosign;
+    // Optional locally verifiable, serialized work-in-progress transactions
+    // returned when includeToSignTx=true. SHA256d(tosign_tx[i]) == tosign[i].
+    std::vector<std::string> tosign_tx;
     std::vector<std::string> signatures;
     std::vector<std::string> pubkeys;
     std::string errors;

@@ -50,7 +50,7 @@ class SimpleWallet {
 
   public:
     explicit SimpleWallet(const std::string& network = "btc/test3");
-    ~SimpleWallet() = default;
+    ~SimpleWallet();
 
     // Configuration
     void SetApiToken(const std::string& token);
@@ -137,6 +137,14 @@ class EthereumWallet {
                                  const std::string& gas_price_gwei = "",  // Empty = auto-estimate
                                  uint64_t gas_limit = 21000  // 21000 for simple ETH transfer
     );
+
+    // ERC20 transfer. amount_raw is in the token's smallest unit.
+    EthereumSendResult SendToken(const std::string& from_address,
+                                 const std::string& contract_address,
+                                 const std::string& to_address, const std::string& amount_raw,
+                                 const std::string& private_key_hex,
+                                 const std::string& gas_price_gwei = "",
+                                 uint64_t gas_limit = 100000);
 
     // Gas price estimation
     std::optional<EthereumService::GasPrice> GetGasPrice();

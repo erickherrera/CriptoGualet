@@ -120,13 +120,32 @@ class EthereumClient {
     std::optional<std::string> CreateSignedTransaction(
         const std::string& from_address, const std::string& to_address,
         const std::string& value_wei, const std::string& gas_price_wei, uint64_t gas_limit,
-        const std::string& private_key_hex, uint64_t chain_id);
+        const std::string& private_key_hex, uint64_t chain_id,
+        const std::string& data_hex = "");
 
     std::optional<std::string> CreateEIP1559Transaction(
         const std::string& from_address, const std::string& to_address,
         const std::string& value_wei, const std::string& max_fee_per_gas_wei,
         const std::string& max_priority_fee_per_gas_wei, uint64_t gas_limit,
+        const std::string& private_key_hex, uint64_t chain_id,
+        const std::string& data_hex = "");
+
+    // ERC20 transfer: amount_raw is the token amount in its smallest unit.
+    std::optional<std::string> CreateERC20TransferTransaction(
+        const std::string& from_address, const std::string& contract_address,
+        const std::string& recipient_address, const std::string& amount_raw,
+        const std::string& gas_price_wei, uint64_t gas_limit,
         const std::string& private_key_hex, uint64_t chain_id);
+
+    std::optional<std::string> CreateEIP1559ERC20TransferTransaction(
+        const std::string& from_address, const std::string& contract_address,
+        const std::string& recipient_address, const std::string& amount_raw,
+        const std::string& max_fee_per_gas_wei,
+        const std::string& max_priority_fee_per_gas_wei, uint64_t gas_limit,
+        const std::string& private_key_hex, uint64_t chain_id);
+
+    static std::optional<std::string> EncodeERC20TransferData(
+        const std::string& recipient_address, const std::string& amount_raw);
 
     bool IsValidAddress(const std::string& address);
 

@@ -14,7 +14,11 @@ using json = nlohmann::json;
 namespace BitcoinProviders {
 namespace {
 constexpr uint64_t kSatoshisPerBtc = 100000000ULL;
+constexpr uint64_t kMaxBitcoinSatoshis = 21000000ULL * kSatoshisPerBtc;
+constexpr size_t kMaxBtcStringLength = 32;
 constexpr size_t kMaxResponseBytes = 8 * 1024 * 1024;
+constexpr size_t kMaxRpcUsernameLength = 256;
+constexpr size_t kMaxRpcPasswordLength = 1024;
 constexpr uint32_t kMaxHistoryLimit = 1000;
 
 bool IsValidLimit(uint32_t limit) {
@@ -31,6 +35,107 @@ bool IsSafeAddressInput(const std::string& address) {
         }
     }
     return true;
+}
+
+std::optional<Crypto::ChainType> ChainTypeForNetwork(const std::string& network) {
+    if (network == "btc/main") {
+        return Crypto::ChainType::BITCOIN;
+    }
+    if (network == "btc/test3") {
+        return Crypto::ChainType::BITCOIN_TESTNET;
+    }
+    if (network == "ltc/main") {
+        return Crypto::ChainType::LITECOIN;
+    }
+    return std::nullopt;
+}
+
+bool IsSupportedNetwork(const std::string& network) {
+    return ChainTypeForNetwork(network).has_value();
+}
+
+bool IsValidAddressForNetwork(const std::string& address, const std::string& network) {
+    if (!IsSafeAddressInput(address)) {
+        return false;
+    }
+    const auto chain = ChainTypeForNetwork(network);
+    return chain.has_value() && Crypto::IsValidAddressFormat(address, *chain);
+}
+
+bool IsValidRpcCredential(const std::string& value, size_t max_length) {
+    if (value.size() > max_length) {
+        return false;
+    }
+    for (unsigned char c : value) {
+        if (c == '\0' || c == '\r' || c == '\n') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool IsLoopbackHost(std::string_view host) {
+    if (host.empty()) {
+        return false;
+    }
+
+    std::string hostname;
+    if (host.front() == '[') {
+        const size_t closing_bracket = host.find(']');
+        if (closing_bracket == std::string_view::npos) {
+            return false;
+        }
+        hostname.assign(host.substr(1, closing_bracket - 1));
+        if (closing_bracket + 1 < host.size() && host[closing_bracket + 1] != ':') {
+            return false;
+        }
+    } else {
+        const size_t colon = host.rfind(':');
+        if (colon != std::string_view::npos) {
+            if (host.find(':') != colon) {
+                return false;  // Unbracketed IPv6 literal.
+            }
+            hostname.assign(host.substr(0, colon));
+        } else {
+            hostname.assign(host);
+        }
+    }
+
+    for (char& c : hostname) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (!hostname.empty() && hostname.back() == '.') {
+        hostname.pop_back();
+    }
+
+    if (hostname == "localhost" || hostname == "::1") {
+        return true;
+    }
+
+    // Accept the 127.0.0.0/8 loopback range, but reject names such as
+    // "127.0.0.1.evil.example" that merely share the prefix.
+    if (hostname.rfind("127.", 0) == 0) {
+        size_t part_start = 0;
+        size_t dot_count = 0;
+        for (size_t i = 0; i <= hostname.size(); ++i) {
+            if (i == hostname.size() || hostname[i] == '.') {
+                if (i == part_start || i - part_start > 3) {
+                    return false;
+                }
+                for (size_t j = part_start; j < i; ++j) {
+                    if (!std::isdigit(static_cast<unsigned char>(hostname[j]))) {
+                        return false;
+                    }
+                }
+                if (i < hostname.size()) {
+                    ++dot_count;
+                }
+                part_start = i + 1;
+            }
+        }
+        return dot_count == 3;
+    }
+    return false;
 }
 
 bool IsValidRpcUrl(const std::string& url, bool allowInsecureHttp) {
@@ -54,11 +159,26 @@ bool IsValidRpcUrl(const std::string& url, bool allowInsecureHttp) {
     const std::string_view remainder(url.data() + schemeLength, url.size() - schemeLength);
     const size_t hostEnd = remainder.find_first_of("/?");
     const std::string_view host = remainder.substr(0, hostEnd);
-    return !host.empty() && host != ":";
+    if (host.empty() || host == ":" || host.back() == ':') {
+        return false;
+    }
+    for (unsigned char c : host) {
+        if (!std::isalnum(c) && c != '.' && c != '-' && c != ':' && c != '[' && c != ']' &&
+            c != '_') {
+            return false;
+        }
+    }
+
+    // Plaintext HTTP exposes Basic-auth credentials and wallet RPC responses.
+    // Restrict it to loopback even when the user explicitly opts in.
+    if (isHttp && !IsLoopbackHost(host)) {
+        return false;
+    }
+    return true;
 }
 
 std::optional<uint64_t> ParseBtcString(const std::string& text) {
-    if (text.empty()) {
+    if (text.empty() || text.size() > kMaxBtcStringLength) {
         return std::nullopt;
     }
 
@@ -98,7 +218,7 @@ std::optional<uint64_t> ParseBtcString(const std::string& text) {
         fraction_value *= 10;
     }
 
-    if (whole_value > ((std::numeric_limits<uint64_t>::max)() - fraction_value) / kSatoshisPerBtc) {
+    if (whole_value > (kMaxBitcoinSatoshis - fraction_value) / kSatoshisPerBtc) {
         return std::nullopt;
     }
     return whole_value * kSatoshisPerBtc + fraction_value;
@@ -107,15 +227,14 @@ std::optional<uint64_t> ParseBtcString(const std::string& text) {
 std::optional<uint64_t> BtcToSatoshis(const json& value) {
     if (value.is_number_unsigned()) {
         const uint64_t whole = value.get<uint64_t>();
-        if (whole > (std::numeric_limits<uint64_t>::max)() / kSatoshisPerBtc) {
+        if (whole > kMaxBitcoinSatoshis / kSatoshisPerBtc) {
             return std::nullopt;
         }
         return whole * kSatoshisPerBtc;
     }
     if (value.is_number_integer()) {
         const int64_t whole = value.get<int64_t>();
-        if (whole < 0 || static_cast<uint64_t>(whole) >
-                             (std::numeric_limits<uint64_t>::max)() / kSatoshisPerBtc) {
+        if (whole < 0 || static_cast<uint64_t>(whole) > kMaxBitcoinSatoshis / kSatoshisPerBtc) {
             return std::nullopt;
         }
         return static_cast<uint64_t>(whole) * kSatoshisPerBtc;
@@ -127,7 +246,8 @@ std::optional<uint64_t> BtcToSatoshis(const json& value) {
         }
         const long double satoshis =
             std::round(static_cast<long double>(btc) * static_cast<long double>(kSatoshisPerBtc));
-        if (satoshis < 0.0L || satoshis >= 18446744073709551616.0L) {
+        if (satoshis < 0.0L ||
+            satoshis > static_cast<long double>(kMaxBitcoinSatoshis)) {
             return std::nullopt;
         }
         return static_cast<uint64_t>(satoshis);
@@ -149,7 +269,8 @@ class BlockCypherProvider : public BitcoinProvider {
     }
 
     std::optional<AddressInfo> getAddressInfo(const std::string& address, uint32_t limit) override {
-        if (!m_client || !IsValidLimit(limit)) {
+        if (!m_client || !IsSafeAddressInput(address) || !m_client->IsValidAddress(address) ||
+            !IsValidLimit(limit)) {
             return std::nullopt;
         }
 
@@ -179,7 +300,7 @@ class BlockCypherProvider : public BitcoinProvider {
     }
 
     std::optional<uint64_t> getBalance(const std::string& address) override {
-        if (!m_client) {
+        if (!m_client || !IsSafeAddressInput(address) || !m_client->IsValidAddress(address)) {
             return std::nullopt;
         }
 
@@ -224,51 +345,33 @@ class BitcoinRpcProvider : public BitcoinProvider {
         : m_rpcUrl(config.rpcUrl),
           m_rpcUsername(config.rpcUsername),
           m_rpcPassword(config.rpcPassword),
+          m_network(config.network),
           m_allowInsecureHttp(config.allowInsecureHttp) {
     }
 
     ~BitcoinRpcProvider() override {
         Crypto::SecureClear(m_rpcPassword.data(), m_rpcPassword.size());
         Crypto::SecureClear(m_rpcUsername.data(), m_rpcUsername.size());
+        Crypto::SecureClear(m_rpcUrl.data(), m_rpcUrl.size());
     }
 
     std::optional<AddressInfo> getAddressInfo(const std::string& address, uint32_t limit) override {
-        if (!IsSafeAddressInput(address) || !IsValidLimit(limit)) {
+        if (!IsValidAddressForNetwork(address, m_network) || !IsValidLimit(limit)) {
             return std::nullopt;
         }
 
-        auto confirmedResult = call("getreceivedbyaddress", {address, 1});
-        auto totalResult = call("getreceivedbyaddress", {address, 0});
-        if (!confirmedResult && !totalResult) {
-            return std::nullopt;
-        }
-
-        std::optional<uint64_t> confirmed;
-        std::optional<uint64_t> total;
-        if (confirmedResult) {
-            confirmed = BtcToSatoshis(*confirmedResult);
-            if (!confirmed) {
-                return std::nullopt;
-            }
-        }
-        if (totalResult) {
-            total = BtcToSatoshis(*totalResult);
-            if (!total) {
-                return std::nullopt;
-            }
-        }
-        if (confirmed && total && *total < *confirmed) {
+        // getreceivedbyaddress reports lifetime receipts, not the current
+        // spendable balance. listunspent is the authoritative view and also
+        // gives us accurate confirmed/unconfirmed splits.
+        auto balances = getAddressBalances(address);
+        if (!balances) {
             return std::nullopt;
         }
 
         AddressInfo info;
         info.address = address;
-        info.confirmedBalance = confirmed.value_or(0);
-        const uint64_t unconfirmed = total.value_or(info.confirmedBalance) - info.confirmedBalance;
-        if (unconfirmed > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())) {
-            return std::nullopt;
-        }
-        info.unconfirmedBalance = static_cast<int64_t>(unconfirmed);
+        info.confirmedBalance = balances->first;
+        info.unconfirmedBalance = balances->second;
 
         auto txsResult = call("listtransactions", {"*", static_cast<int>(limit), 0, true});
         if (txsResult && txsResult->is_array()) {
@@ -295,14 +398,14 @@ class BitcoinRpcProvider : public BitcoinProvider {
     }
 
     std::optional<uint64_t> getBalance(const std::string& address) override {
-        if (!IsSafeAddressInput(address)) {
+        if (!IsValidAddressForNetwork(address, m_network)) {
             return std::nullopt;
         }
-        auto confirmedResult = call("getreceivedbyaddress", {address, 1});
-        if (!confirmedResult) {
+        auto balances = getAddressBalances(address);
+        if (!balances) {
             return std::nullopt;
         }
-        return BtcToSatoshis(*confirmedResult);
+        return balances->first;
     }
 
     std::optional<uint64_t> estimateFeeRate() override {
@@ -312,7 +415,7 @@ class BitcoinRpcProvider : public BitcoinProvider {
         }
 
         auto feeRate = BtcToSatoshis((*result)["feerate"]);
-        if (!feeRate || *feeRate == 0) {
+        if (!feeRate || *feeRate == 0 || *feeRate > kMaxBitcoinSatoshis) {
             return std::nullopt;
         }
         return feeRate;
@@ -331,6 +434,53 @@ class BitcoinRpcProvider : public BitcoinProvider {
     }
 
   private:
+    std::optional<std::pair<uint64_t, int64_t>> getAddressBalances(const std::string& address) {
+        json params = json::array({0, 9999999, json::array({address}), true});
+        auto result = call("listunspent", std::move(params));
+        if (!result || !result->is_array()) {
+            return std::nullopt;
+        }
+
+        uint64_t confirmed = 0;
+        uint64_t unconfirmed = 0;
+        for (const auto& utxo : *result) {
+            if (!utxo.is_object() || !utxo.contains("amount") || !utxo.contains("confirmations")) {
+                return std::nullopt;
+            }
+
+            const auto amount = BtcToSatoshis(utxo["amount"]);
+            if (!amount) {
+                return std::nullopt;
+            }
+
+            uint64_t confirmations = 0;
+            const auto& confirmationsValue = utxo["confirmations"];
+            if (confirmationsValue.is_number_unsigned()) {
+                confirmations = confirmationsValue.get<uint64_t>();
+            } else if (confirmationsValue.is_number_integer()) {
+                const int64_t signedConfirmations = confirmationsValue.get<int64_t>();
+                if (signedConfirmations < 0) {
+                    return std::nullopt;
+                }
+                confirmations = static_cast<uint64_t>(signedConfirmations);
+            } else {
+                return std::nullopt;
+            }
+
+            uint64_t& bucket = confirmations > 0 ? confirmed : unconfirmed;
+            if (bucket > kMaxBitcoinSatoshis - *amount) {
+                return std::nullopt;
+            }
+            bucket += *amount;
+        }
+
+        if (confirmed > kMaxBitcoinSatoshis - unconfirmed ||
+            unconfirmed > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())) {
+            return std::nullopt;
+        }
+        return std::make_pair(confirmed, static_cast<int64_t>(unconfirmed));
+    }
+
     std::optional<json> call(const std::string& method, json params) {
         if (!IsValidRpcUrl(m_rpcUrl, m_allowInsecureHttp)) {
             return std::nullopt;
@@ -340,6 +490,7 @@ class BitcoinRpcProvider : public BitcoinProvider {
             json payload = {
                 {"jsonrpc", "1.0"}, {"id", "criptogualet"}, {"method", method}, {"params", params}};
             cpr::Header headers{{"Content-Type", "application/json"},
+                                {"Accept", "application/json"},
                                 {"User-Agent", "CriptoGualet/1.0"}};
 
             std::string response_body;
@@ -386,15 +537,23 @@ class BitcoinRpcProvider : public BitcoinProvider {
     std::string m_rpcUrl;
     std::string m_rpcUsername;
     std::string m_rpcPassword;
+    std::string m_network;
     bool m_allowInsecureHttp;
 };
 
 }  // namespace
 
 std::unique_ptr<BitcoinProvider> CreateProvider(const ProviderConfig& config) {
+    if (!IsSupportedNetwork(config.network)) {
+        return nullptr;
+    }
+
     switch (config.type) {
         case ProviderType::BitcoinRpc:
-            if (!IsValidRpcUrl(config.rpcUrl, config.allowInsecureHttp)) {
+            if (!IsValidRpcUrl(config.rpcUrl, config.allowInsecureHttp) ||
+                !IsValidRpcCredential(config.rpcUsername, kMaxRpcUsernameLength) ||
+                config.rpcUsername.find(':') != std::string::npos ||
+                !IsValidRpcCredential(config.rpcPassword, kMaxRpcPasswordLength)) {
                 return nullptr;
             }
             return std::make_unique<BitcoinRpcProvider>(config);

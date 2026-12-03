@@ -17,6 +17,7 @@ namespace {
 constexpr size_t kMaxResponseBytes = 8 * 1024 * 1024;
 constexpr size_t kMaxRawTransactionBytes = 4 * 1000 * 1000;
 constexpr size_t kMaxInputsOrOutputs = 100;
+constexpr size_t kMaxParsedInputsOrOutputs = 10000;
 constexpr uint32_t kMaxHistoryLimit = 1000;
 constexpr uint64_t kMaxBitcoinAmount = 21000000ULL * 100000000ULL;
 constexpr uint64_t kMaxLitecoinAmount = 84000000ULL * 100000000ULL;
@@ -310,6 +311,9 @@ Transaction ParseTransactionJson(const json& j) {
     tx.confirmations = ReadUnsigned<uint32_t>(j, "confirmations", 0);
 
     if (j.contains("inputs") && j["inputs"].is_array()) {
+        if (j["inputs"].size() > kMaxParsedInputsOrOutputs) {
+            throw std::invalid_argument("too many transaction inputs");
+        }
         for (const auto& input_json : j["inputs"]) {
             if (!input_json.is_object()) {
                 throw std::invalid_argument("transaction input is not an object");
@@ -324,6 +328,9 @@ Transaction ParseTransactionJson(const json& j) {
             input.age = ReadUnsigned<uint32_t>(input_json, "age", 0);
 
             if (input_json.contains("addresses") && input_json["addresses"].is_array()) {
+                if (input_json["addresses"].size() > kMaxParsedInputsOrOutputs) {
+                    throw std::invalid_argument("too many input addresses");
+                }
                 for (const auto& addr : input_json["addresses"]) {
                     input.addresses.push_back(addr.get<std::string>());
                 }
@@ -333,6 +340,9 @@ Transaction ParseTransactionJson(const json& j) {
     }
 
     if (j.contains("outputs") && j["outputs"].is_array()) {
+        if (j["outputs"].size() > kMaxParsedInputsOrOutputs) {
+            throw std::invalid_argument("too many transaction outputs");
+        }
         for (const auto& output_json : j["outputs"]) {
             if (!output_json.is_object()) {
                 throw std::invalid_argument("transaction output is not an object");
@@ -344,6 +354,9 @@ Transaction ParseTransactionJson(const json& j) {
             output.spent_by_index = ReadUnsigned<uint32_t>(output_json, "spent_by_index", 0);
 
             if (output_json.contains("addresses") && output_json["addresses"].is_array()) {
+                if (output_json["addresses"].size() > kMaxParsedInputsOrOutputs) {
+                    throw std::invalid_argument("too many output addresses");
+                }
                 for (const auto& addr : output_json["addresses"]) {
                     output.addresses.push_back(addr.get<std::string>());
                 }
@@ -400,6 +413,9 @@ std::optional<CreateTransactionResponse> BlockCypherClient::CreateTransaction(
         }
         total_output += output.second;
     }
+    if (total_output > max_amount - request.fees) {
+        return std::nullopt;
+    }
 
     try {
         json payload;
@@ -421,7 +437,11 @@ std::optional<CreateTransactionResponse> BlockCypherClient::CreateTransaction(
             payload["fees"] = request.fees;
         }
 
-        std::string response = MakeRequest("txs/new", "POST", payload.dump());
+        // Ask BlockCypher for the serialized transactions corresponding to
+        // each signing hash so the wallet can verify them locally instead of
+        // trusting the provider's opaque hashes.
+        std::string response =
+            MakeRequest("txs/new?includeToSignTx=true", "POST", payload.dump());
         if (response.empty()) {
             return std::nullopt;
         }
@@ -451,6 +471,30 @@ std::optional<CreateTransactionResponse> BlockCypherClient::CreateTransaction(
             create_response.tosign.push_back(item.get<std::string>());
         }
 
+        if (j.contains("tosign_tx")) {
+            if (!j["tosign_tx"].is_array()) {
+                return std::nullopt;
+            }
+            for (const auto& item : j["tosign_tx"]) {
+                if (!item.is_string() ||
+                    !IsHexString(item.get<std::string>(), 1, kMaxRawTransactionBytes)) {
+                    return std::nullopt;
+                }
+                create_response.tosign_tx.push_back(item.get<std::string>());
+            }
+        }
+
+        // Every input must have exactly one signing hash. Reject malformed
+        // templates before the wallet starts signing them.
+        if (create_response.tosign.size() != create_response.tx.inputs.size() ||
+            create_response.tx.inputs.empty() || create_response.tx.outputs.empty() ||
+            create_response.tx.inputs.size() > kMaxInputsOrOutputs ||
+            create_response.tx.outputs.size() > kMaxInputsOrOutputs ||
+            (!create_response.tosign_tx.empty() &&
+             create_response.tosign_tx.size() != create_response.tosign.size())) {
+            return std::nullopt;
+        }
+
         if (j.contains("signatures") && j["signatures"].is_array()) {
             for (const auto& item : j["signatures"]) {
                 if (!item.is_string() || !IsSignature(item.get<std::string>())) {
@@ -478,8 +522,11 @@ std::optional<CreateTransactionResponse> BlockCypherClient::CreateTransaction(
 
 std::optional<std::string> BlockCypherClient::SendSignedTransaction(
     const CreateTransactionResponse& signed_tx) {
-    if (!signed_tx.errors.empty() || signed_tx.raw_tx_json.empty() || signed_tx.tosign.empty() ||
-        signed_tx.signatures.empty() || signed_tx.signatures.size() != signed_tx.pubkeys.size()) {
+    if (!signed_tx.errors.empty() || signed_tx.raw_tx_json.empty() ||
+        signed_tx.raw_tx_json.size() > kMaxResponseBytes || signed_tx.tosign.empty() ||
+        signed_tx.signatures.empty() ||
+        signed_tx.tosign.size() != signed_tx.signatures.size() ||
+        signed_tx.signatures.size() != signed_tx.pubkeys.size()) {
         return std::nullopt;
     }
     for (const auto& hash : signed_tx.tosign) {

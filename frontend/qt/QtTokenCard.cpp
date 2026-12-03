@@ -166,9 +166,11 @@ void QtTokenCard::setupUI() {
 
     m_tokenSymbol = new QLabel();
     m_tokenSymbol->setWordWrap(false);
+    m_tokenSymbol->setTextFormat(Qt::PlainText);
 
     m_tokenName = new QLabel();
     m_tokenName->setWordWrap(false);
+    m_tokenName->setTextFormat(Qt::PlainText);
 
     textLayout->addWidget(m_tokenSymbol);
     textLayout->addWidget(m_tokenName);
@@ -180,10 +182,12 @@ void QtTokenCard::setupUI() {
     m_tokenBalance = new QLabel();
     m_tokenBalance->setAlignment(Qt::AlignRight);
     m_tokenBalance->setWordWrap(false);
+    m_tokenBalance->setTextFormat(Qt::PlainText);
 
     m_tokenBalanceUSD = new QLabel();
     m_tokenBalanceUSD->setAlignment(Qt::AlignRight);
     m_tokenBalanceUSD->setWordWrap(false);
+    m_tokenBalanceUSD->setTextFormat(Qt::PlainText);
 
     balanceLayout->addWidget(m_tokenBalance);
     balanceLayout->addWidget(m_tokenBalanceUSD);

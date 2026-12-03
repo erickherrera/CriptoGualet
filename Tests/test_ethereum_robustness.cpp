@@ -558,6 +558,35 @@ void testNetworkAndConversionSecurity() {
     TEST_PASS();
 }
 
+void testERC20TransferEncoding() {
+    TEST_START("ERC20 Transfer Encoding and Validation");
+
+    const std::string recipient = "0x4bbeEB066eD09B7AEd07bF39EEe0460DFa261520";
+    const auto data =
+        EthereumService::EthereumClient::EncodeERC20TransferData(recipient, "1000000000000000000");
+    TEST_ASSERT(data.has_value(), "Valid ERC20 transfer data should encode");
+    TEST_ASSERT(data && data->rfind("0xa9059cbb", 0) == 0,
+                "ERC20 transfer must use the transfer(address,uint256) selector");
+    TEST_ASSERT(data && data->size() == 2 + 8 + 64 + 64,
+                "ERC20 transfer data must contain two ABI words");
+
+    TEST_ASSERT(!EthereumService::EthereumClient::EncodeERC20TransferData(
+                     "0x0000000000000000000000000000000000000000", "1"),
+                "Reject zero-address ERC20 recipient");
+    TEST_ASSERT(!EthereumService::EthereumClient::EncodeERC20TransferData(recipient, "0"),
+                "Reject zero ERC20 amount");
+    TEST_ASSERT(!EthereumService::EthereumClient::EncodeERC20TransferData(recipient, "01"),
+                "Reject non-canonical ERC20 amount");
+    TEST_ASSERT(!EthereumService::EthereumClient::EncodeERC20TransferData(recipient, "not-a-number"),
+                "Reject non-numeric ERC20 amount");
+
+    EthereumService::EthereumClient client("mainnet");
+    TEST_ASSERT(!client.IsValidAddress("0x71C7656EC7ab88b098defB751B7401B5f6d8976f"),
+                "Reject invalid EIP-55 checksum");
+
+    TEST_PASS();
+}
+
 int main() {
     TestUtils::printTestHeader("Ethereum Transaction Robustness Tests");
 
@@ -575,6 +604,7 @@ int main() {
     testChainIdEdgeCases();
     testTransactionSigningSecurity();
     testNetworkAndConversionSecurity();
+    testERC20TransferEncoding();
 
     TestUtils::printTestSummary("Ethereum Robustness Tests");
 
