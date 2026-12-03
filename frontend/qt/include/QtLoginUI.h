@@ -24,6 +24,8 @@ class QGridLayout;
 class QMessageBox;
 #include "LoadingOverlay.h"
 
+class QResizeEvent;
+
 class QtLoginUI : public QWidget {
     Q_OBJECT
 
@@ -57,16 +59,20 @@ class QtLoginUI : public QWidget {
 
   protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
   private:
     void setupUI();
     void createLoginCard();
     void updateStyles();
+    void updateResponsiveLayout();
     void showMessage(const QString& message, bool isError = false);
 
     QtThemeManager* m_themeManager;
 
     QVBoxLayout* m_mainLayout;
+    QSpacerItem* m_headerTopSpacer = nullptr;
+    QSpacerItem* m_headerGapSpacer;
     QFrame* m_loginCard;
     QVBoxLayout* m_cardLayout;
     QFormLayout* m_formLayout;
