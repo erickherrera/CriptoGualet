@@ -38,6 +38,7 @@
 
 // Project headers
 #include "Crypto.h"
+#include "CryptoPolicy.h"
 
 #pragma comment(lib, "Bcrypt.lib")
 #pragma comment(lib, "Crypt32.lib")
@@ -49,10 +50,10 @@ constexpr size_t kAes256KeySize = 32;
 constexpr size_t kGcmIvSize = 12;
 constexpr size_t kGcmTagSize = 16;
 
-// Work factor for wallet/database key derivation. OWASP 2023 recommends
-// >= 210,000 iterations for PBKDF2-HMAC-SHA512; 600,000 adds margin for the
+// Work factor for wallet/database key derivation is selected by
+// CryptoPolicy::kdf_iterations. OWASP 2023 recommends >= 210,000 iterations for
+// PBKDF2-HMAC-SHA512; the policy default of 600,000 adds margin for the
 // offline-attack scenario of a stolen wallet file.
-constexpr uint32_t kPbkdf2Iterations = 600000;
 // Bounds for iteration counts that are read back from storage. A corrupted or
 // tampered value must not be able to turn key derivation into a denial of
 // service (or a trivially cheap unlock).
@@ -1165,7 +1166,11 @@ bool DeriveWalletKey(const std::string& password, const std::vector<uint8_t>& sa
         return false;
     }
 
-    return PBKDF2_HMAC_SHA512(password, salt.data(), salt.size(), kPbkdf2Iterations, derived_key,
+    const uint32_t iterations = GetPolicy().kdf_iterations;
+    if (!IsSaneIterationCount(iterations)) {
+        return false;
+    }
+    return PBKDF2_HMAC_SHA512(password, salt.data(), salt.size(), iterations, derived_key,
                               key_length);
 }
 
@@ -1182,7 +1187,8 @@ bool AES_GCM_Encrypt(const std::vector<uint8_t>& key, const std::vector<uint8_t>
     iv.clear();
     tag.clear();
 
-    if (key.size() != kAes256KeySize) {
+    // Algorithm choice is a policy decision, not a feature-code decision.
+    if (GetPolicy().aead != "AES-256-GCM" || key.size() != kAes256KeySize) {
         return false;
     }
 
@@ -1321,7 +1327,8 @@ bool AES_GCM_Decrypt(const std::vector<uint8_t>& key, const std::vector<uint8_t>
                      const std::vector<uint8_t>& aad, const std::vector<uint8_t>& iv,
                      const std::vector<uint8_t>& tag, std::vector<uint8_t>& plaintext) {
     plaintext.clear();
-    if (key.size() != kAes256KeySize || iv.size() != kGcmIvSize || tag.size() != kGcmTagSize) {
+    if (GetPolicy().aead != "AES-256-GCM" || key.size() != kAes256KeySize ||
+        iv.size() != kGcmIvSize || tag.size() != kGcmTagSize) {
         return false;
     }
 
@@ -1493,6 +1500,125 @@ bool DecryptDBData(const std::vector<uint8_t>& key, const std::vector<uint8_t>& 
 }
 
 // === Encrypted Seed Storage ===
+//
+// v2 envelope layout:
+//   magic[8] | version[1] | kdf_id[1] | aead_id[1] | mac_id[1] | reserved[1]
+//   | iterations[4, big-endian] | iv[12] | tag[16] | ciphertext[...]
+//
+// The header is authenticated as AES-GCM AAD and bound into the password
+// verifier. v1 blobs remain readable; new writes use v2. This is the
+// algorithm-tagged format that lets a future release change KDF/AEAD without
+// guessing how an existing record was produced.
+
+namespace {
+
+constexpr uint8_t kSeedEnvelopeMagic[8] = {'C', 'G', 'S', 'E', 'E', 'D', '2', '\0'};
+constexpr uint8_t kSeedEnvelopeVersion = 2;
+constexpr uint8_t kSeedEnvelopeKdfPbkdf2Sha512 = 1;
+constexpr uint8_t kSeedEnvelopeKdfPbkdf2Sha256 = 2;
+constexpr uint8_t kSeedEnvelopeAeadAes256Gcm = 1;
+constexpr uint8_t kSeedEnvelopeMacHmacSha256 = 1;
+constexpr size_t kSeedEnvelopeHeaderSize = 17;
+
+void AppendUint32BigEndian(std::vector<uint8_t>& out, uint32_t value) {
+    out.push_back(static_cast<uint8_t>((value >> 24) & 0xFF));
+    out.push_back(static_cast<uint8_t>((value >> 16) & 0xFF));
+    out.push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
+    out.push_back(static_cast<uint8_t>(value & 0xFF));
+}
+
+uint32_t ReadUint32BigEndian(const uint8_t* data) {
+    return (static_cast<uint32_t>(data[0]) << 24) | (static_cast<uint32_t>(data[1]) << 16) |
+           (static_cast<uint32_t>(data[2]) << 8) | static_cast<uint32_t>(data[3]);
+}
+
+std::vector<uint8_t> BuildSeedEnvelopeHeader(uint32_t iterations) {
+    std::vector<uint8_t> header;
+    header.reserve(kSeedEnvelopeHeaderSize);
+    header.insert(header.end(), std::begin(kSeedEnvelopeMagic), std::end(kSeedEnvelopeMagic));
+    header.push_back(kSeedEnvelopeVersion);
+    header.push_back(kSeedEnvelopeKdfPbkdf2Sha512);
+    header.push_back(kSeedEnvelopeAeadAes256Gcm);
+    header.push_back(kSeedEnvelopeMacHmacSha256);
+    header.push_back(0);  // reserved
+    AppendUint32BigEndian(header, iterations);
+    return header;
+}
+
+bool IsSeedEnvelopeV2(const std::vector<uint8_t>& blob) {
+    return blob.size() >= sizeof(kSeedEnvelopeMagic) &&
+           std::equal(std::begin(kSeedEnvelopeMagic), std::end(kSeedEnvelopeMagic), blob.begin());
+}
+
+bool ParseSeedEnvelopeV2(const std::vector<uint8_t>& blob, std::vector<uint8_t>& header,
+                         uint32_t& iterations, uint8_t& kdfId, std::vector<uint8_t>& iv,
+                         std::vector<uint8_t>& tag, std::vector<uint8_t>& ciphertext) {
+    if (!IsSeedEnvelopeV2(blob) ||
+        blob.size() < kSeedEnvelopeHeaderSize + kGcmIvSize + kGcmTagSize) {
+        return false;
+    }
+    if (blob[8] != kSeedEnvelopeVersion || blob[10] != kSeedEnvelopeAeadAes256Gcm ||
+        blob[11] != kSeedEnvelopeMacHmacSha256 || blob[12] != 0) {
+        return false;
+    }
+
+    kdfId = blob[9];
+    if (kdfId != kSeedEnvelopeKdfPbkdf2Sha512 && kdfId != kSeedEnvelopeKdfPbkdf2Sha256) {
+        return false;
+    }
+    iterations = ReadUint32BigEndian(blob.data() + 13);
+    header.assign(blob.begin(),
+                  blob.begin() + static_cast<std::ptrdiff_t>(kSeedEnvelopeHeaderSize));
+    iv.assign(blob.begin() + static_cast<std::ptrdiff_t>(kSeedEnvelopeHeaderSize),
+              blob.begin() + static_cast<std::ptrdiff_t>(kSeedEnvelopeHeaderSize + kGcmIvSize));
+    tag.assign(blob.begin() + static_cast<std::ptrdiff_t>(kSeedEnvelopeHeaderSize + kGcmIvSize),
+               blob.begin() +
+                   static_cast<std::ptrdiff_t>(kSeedEnvelopeHeaderSize + kGcmIvSize + kGcmTagSize));
+    ciphertext.assign(blob.begin() + static_cast<std::ptrdiff_t>(kSeedEnvelopeHeaderSize +
+                                                                 kGcmIvSize + kGcmTagSize),
+                      blob.end());
+    return true;
+}
+
+bool DeriveSeedKey(const std::string& password, const std::vector<uint8_t>& salt,
+                   uint32_t iterations, uint8_t kdfId, std::vector<uint8_t>& key) {
+    if (!IsSaneIterationCount(iterations) || salt.size() < 16) {
+        return false;
+    }
+    if (kdfId == kSeedEnvelopeKdfPbkdf2Sha512) {
+        return PBKDF2_HMAC_SHA512(password, salt.data(), salt.size(), iterations, key,
+                                  kAes256KeySize);
+    }
+    if (kdfId == kSeedEnvelopeKdfPbkdf2Sha256) {
+        return PBKDF2_HMAC_SHA256(password, salt.data(), salt.size(), iterations, key,
+                                  kAes256KeySize);
+    }
+    return false;
+}
+
+bool ComputeSeedVerifier(const std::vector<uint8_t>& key, const std::vector<uint8_t>& header,
+                         std::vector<uint8_t>& out) {
+    std::vector<uint8_t> input;
+    input.reserve(sizeof(kSeedVerifierContext) - 1 + header.size());
+    input.insert(input.end(), kSeedVerifierContext,
+                 kSeedVerifierContext + sizeof(kSeedVerifierContext) - 1);
+    input.insert(input.end(), header.begin(), header.end());
+
+    const bool ok = HMAC_SHA256(key, input.data(), input.size(), out) && out.size() == 32;
+    SecureWipeVector(input);
+    return ok;
+}
+
+void ParseLegacySeedBlob(const std::vector<uint8_t>& blob, std::vector<uint8_t>& iv,
+                         std::vector<uint8_t>& tag, std::vector<uint8_t>& ciphertext) {
+    iv.assign(blob.begin(), blob.begin() + static_cast<std::ptrdiff_t>(kGcmIvSize));
+    tag.assign(blob.begin() + static_cast<std::ptrdiff_t>(kGcmIvSize),
+               blob.begin() + static_cast<std::ptrdiff_t>(kGcmIvSize + kGcmTagSize));
+    ciphertext.assign(blob.begin() + static_cast<std::ptrdiff_t>(kGcmIvSize + kGcmTagSize),
+                      blob.end());
+}
+
+}  // namespace
 
 bool EncryptSeedPhrase(const std::string& password, const std::vector<std::string>& mnemonic,
                        EncryptedSeed& encrypted_seed) {
@@ -1501,10 +1627,16 @@ bool EncryptSeedPhrase(const std::string& password, const std::vector<std::strin
         return false;
 
     std::vector<uint8_t> encryption_key;
+    std::vector<uint8_t> ciphertext;
+    std::vector<uint8_t> iv;
+    std::vector<uint8_t> tag;
     std::string mnemonic_str;
     std::vector<uint8_t> mnemonic_data;
     auto fail = [&]() -> bool {
         SecureWipeVector(encryption_key);
+        SecureWipeVector(ciphertext);
+        SecureWipeVector(iv);
+        SecureWipeVector(tag);
         SecureWipeString(mnemonic_str);
         SecureWipeVector(mnemonic_data);
         encrypted_seed = EncryptedSeed{};
@@ -1515,7 +1647,10 @@ bool EncryptSeedPhrase(const std::string& password, const std::vector<std::strin
         return fail();
     }
 
-    if (!DeriveWalletKey(password, encrypted_seed.salt, encryption_key, kAes256KeySize)) {
+    encrypted_seed.format_version = kSeedEnvelopeVersion;
+    encrypted_seed.iteration_count = GetPolicy().kdf_iterations;
+    if (!DeriveSeedKey(password, encrypted_seed.salt, encrypted_seed.iteration_count,
+                       kSeedEnvelopeKdfPbkdf2Sha512, encryption_key)) {
         return fail();
     }
 
@@ -1528,23 +1663,29 @@ bool EncryptSeedPhrase(const std::string& password, const std::vector<std::strin
     }
     mnemonic_data.assign(mnemonic_str.begin(), mnemonic_str.end());
 
-    if (!EncryptDBData(encryption_key, mnemonic_data, encrypted_seed.encrypted_data)) {
+    const std::vector<uint8_t> header = BuildSeedEnvelopeHeader(encrypted_seed.iteration_count);
+    if (!AES_GCM_Encrypt(encryption_key, mnemonic_data, header, ciphertext, iv, tag)) {
         return fail();
     }
 
-    // Bind the stored verifier to this domain so it cannot be replayed as an
-    // HMAC for any other purpose.
-    std::vector<uint8_t> verifier;
-    if (!HMAC_SHA256(encryption_key, reinterpret_cast<const uint8_t*>(kSeedVerifierContext),
-                     sizeof(kSeedVerifierContext) - 1, verifier) ||
-        verifier.size() != 32) {
-        SecureWipeVector(verifier);
+    encrypted_seed.encrypted_data.reserve(header.size() + iv.size() + tag.size() +
+                                          ciphertext.size());
+    encrypted_seed.encrypted_data.insert(encrypted_seed.encrypted_data.end(), header.begin(),
+                                         header.end());
+    encrypted_seed.encrypted_data.insert(encrypted_seed.encrypted_data.end(), iv.begin(), iv.end());
+    encrypted_seed.encrypted_data.insert(encrypted_seed.encrypted_data.end(), tag.begin(),
+                                         tag.end());
+    encrypted_seed.encrypted_data.insert(encrypted_seed.encrypted_data.end(), ciphertext.begin(),
+                                         ciphertext.end());
+
+    if (!ComputeSeedVerifier(encryption_key, header, encrypted_seed.verification_hash)) {
         return fail();
     }
-
-    encrypted_seed.verification_hash = std::move(verifier);
 
     SecureWipeVector(encryption_key);
+    SecureWipeVector(ciphertext);
+    SecureWipeVector(iv);
+    SecureWipeVector(tag);
     SecureWipeString(mnemonic_str);
     SecureWipeVector(mnemonic_data);
     return true;
@@ -1558,14 +1699,31 @@ bool DecryptSeedPhrase(const std::string& password, const EncryptedSeed& encrypt
         return false;
     }
 
+    const bool isV2 = IsSeedEnvelopeV2(encrypted_seed.encrypted_data);
+    std::vector<uint8_t> header;
+    std::vector<uint8_t> iv;
+    std::vector<uint8_t> tag;
+    std::vector<uint8_t> ciphertext;
+    uint32_t iterations = encrypted_seed.iteration_count;
+    uint8_t kdfId = kSeedEnvelopeKdfPbkdf2Sha512;
+
+    if (isV2) {
+        if (!ParseSeedEnvelopeV2(encrypted_seed.encrypted_data, header, iterations, kdfId, iv, tag,
+                                 ciphertext)) {
+            return false;
+        }
+    } else {
+        ParseLegacySeedBlob(encrypted_seed.encrypted_data, iv, tag, ciphertext);
+    }
+
     std::vector<uint8_t> decryption_key;
-    if (!DeriveWalletKey(password, encrypted_seed.salt, decryption_key, kAes256KeySize)) {
+    if (!DeriveSeedKey(password, encrypted_seed.salt, iterations, kdfId, decryption_key)) {
         return false;
     }
 
     // Reject an incorrect password deterministically before attempting
     // decryption. This does not replace authenticated encryption: the GCM tag
-    // still authenticates the ciphertext and plaintext.
+    // still authenticates the header, ciphertext, and plaintext.
     if (!encrypted_seed.verification_hash.empty()) {
         if (encrypted_seed.verification_hash.size() != 32) {
             SecureWipeVector(decryption_key);
@@ -1573,8 +1731,7 @@ bool DecryptSeedPhrase(const std::string& password, const EncryptedSeed& encrypt
         }
         std::vector<uint8_t> expected_verifier;
         const bool verifier_ok =
-            HMAC_SHA256(decryption_key, reinterpret_cast<const uint8_t*>(kSeedVerifierContext),
-                        sizeof(kSeedVerifierContext) - 1, expected_verifier) &&
+            ComputeSeedVerifier(decryption_key, header, expected_verifier) &&
             ConstantTimeEquals(expected_verifier, encrypted_seed.verification_hash);
         SecureWipeVector(expected_verifier);
         if (!verifier_ok) {
@@ -1584,8 +1741,14 @@ bool DecryptSeedPhrase(const std::string& password, const EncryptedSeed& encrypt
     }
 
     std::vector<uint8_t> decrypted_data;
-    if (!DecryptDBData(decryption_key, encrypted_seed.encrypted_data, decrypted_data)) {
+    const bool decrypted =
+        isV2 ? AES_GCM_Decrypt(decryption_key, ciphertext, header, iv, tag, decrypted_data)
+             : DecryptDBData(decryption_key, encrypted_seed.encrypted_data, decrypted_data);
+    if (!decrypted) {
         SecureWipeVector(decryption_key);
+        SecureWipeVector(iv);
+        SecureWipeVector(tag);
+        SecureWipeVector(ciphertext);
         return false;
     }
 
@@ -1597,6 +1760,9 @@ bool DecryptSeedPhrase(const std::string& password, const EncryptedSeed& encrypt
     }
 
     SecureWipeVector(decryption_key);
+    SecureWipeVector(iv);
+    SecureWipeVector(tag);
+    SecureWipeVector(ciphertext);
     SecureWipeVector(decrypted_data);
     SecureWipeString(mnemonic_str);
 
@@ -1632,7 +1798,10 @@ bool CreateDatabaseKey(const std::string& password, DatabaseKeyInfo& key_info,
     if (!GenerateSecureSalt(key_info.salt, 32))
         return false;
 
-    key_info.iteration_count = kPbkdf2Iterations;
+    key_info.iteration_count = GetPolicy().kdf_iterations;
+    if (!IsSaneIterationCount(key_info.iteration_count)) {
+        return false;
+    }
 
     // Derive database key
     if (!PBKDF2_HMAC_SHA512(password, key_info.salt.data(), key_info.salt.size(),

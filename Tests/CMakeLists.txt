@@ -68,6 +68,13 @@ add_criptogualet_test(test_repository_consolidated "test_repository_consolidated
 add_criptogualet_test(test_signing_robustness "test_signing_robustness.cpp")
 add_criptogualet_test(test_integration_sovereign "test_integration_sovereign.cpp")
 
+# Post-quantum readiness / crypto-agility checks
+add_criptogualet_test(test_crypto_policy "test_crypto_policy.cpp")
+if(TARGET TransportSecurity)
+  add_criptogualet_test(test_transport_security "test_transport_security.cpp")
+  target_link_libraries(test_transport_security PRIVATE TransportSecurity)
+endif()
+
 # Additional test executables (launch manually / set as startup)
 add_criptogualet_tool(test_password_verification "test_password_verification.cpp")
 add_criptogualet_tool(test_wallet_chains "test_wallet_chains.cpp")

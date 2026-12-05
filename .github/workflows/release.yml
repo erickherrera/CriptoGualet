@@ -248,7 +248,15 @@ jobs:
         echo ""
         echo "=== Linux Packages ==="
         ls -lh ${{github.workspace}}/artifacts/linux/
-        
+
+    - name: Generate SBOM
+      uses: anchore/sbom-action@v0
+      with:
+        path: ${{ github.workspace }}/artifacts
+        format: spdx-json
+        output-file: ${{ github.workspace }}/sbom.spdx.json
+        upload-artifact: false
+
     - name: Generate Checksums
       run: |
         echo "### SHA256 Checksums" > checksums.txt
@@ -268,7 +276,10 @@ jobs:
           sha256sum "$f" >> ${{github.workspace}}/checksums.txt
           echo "" >> ${{github.workspace}}/checksums.txt
         done
-        
+
+        echo "#### Software Bill of Materials" >> ${{github.workspace}}/checksums.txt
+        sha256sum ${{github.workspace}}/sbom.spdx.json >> ${{github.workspace}}/checksums.txt
+
         cat ${{github.workspace}}/checksums.txt
         
     - name: Create GitHub Release
@@ -282,6 +293,7 @@ jobs:
           ${{github.workspace}}/artifacts/windows/*
           ${{github.workspace}}/artifacts/linux/*
           ${{github.workspace}}/checksums.txt
+          ${{github.workspace}}/sbom.spdx.json
         body: |
           ## CriptoGualet Release ${{ github.event.inputs.version || github.ref_name }}
           
@@ -310,8 +322,9 @@ jobs:
           - **RPM:** `sudo rpm -i CriptoGualet_*.rpm`
           - **TAR.GZ:** Extract and run `./CriptoGualetQt`
           
-          ### Checksums
-          See `checksums.txt` for SHA256 checksums of all files.
+          ### Checksums and SBOM
+          See `checksums.txt` for SHA256 checksums of all files, and
+          `sbom.spdx.json` for the software bill of materials.
           
           ### Requirements
           

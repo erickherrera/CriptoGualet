@@ -1,5 +1,5 @@
 #include "PriceService.h"
-#include <cpr/cpr.h>
+#include "TransportSecurity.h"
 #include <chrono>
 #include <iomanip>
 #include <map>
@@ -163,23 +163,26 @@ PriceFetcher::PriceFetcher(int timeout)
 
 std::string PriceFetcher::MakeRequest(const std::string& endpoint) {
     try {
-        std::string url = base_url + endpoint;
+        TransportSecurity::Request request;
+        request.url = base_url + endpoint;
+        request.method = TransportSecurity::Method::Get;
+        request.headers = {{"User-Agent", "CriptoGualet/1.0"}, {"Accept", "application/json"}};
+        request.timeout_ms =
+            static_cast<std::int32_t>((timeout_seconds > 0 ? timeout_seconds : 10) * 1000);
+        request.connect_timeout_ms = 5000;
 
-        cpr::Response response = cpr::Get(
-            cpr::Url{url},
-            cpr::Header{{"User-Agent", "CriptoGualet/1.0"}, {"Accept", "application/json"}},
-            cpr::Timeout{timeout_seconds * 1000});
-
+        const TransportSecurity::Response response = TransportSecurity::Perform(request);
         last_status_code = response.status_code;
 
-        if (response.status_code == 200) {
-            return response.text;
+        if (response.Ok()) {
+            return response.body;
         }
 
-        REPO_LOG_WARNING(
-            "PriceService",
-            "Request failed with status: " + std::to_string(response.status_code) +
-                (!response.text.empty() ? " | Body: " + response.text.substr(0, 200) : ""));
+        // Do not duplicate response bodies into logs: they are attacker
+        // controlled and can contain sensitive provider metadata.
+        REPO_LOG_WARNING("PriceService",
+                         "Request failed with status: " + std::to_string(response.status_code) +
+                             (response.error.empty() ? "" : " | " + response.error));
         return "";
 
     } catch (const std::exception& e) {

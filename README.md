@@ -105,6 +105,7 @@ cpack -G NSIS -C Release
 *   **Encrypted DB**: The database key is never stored; it is derived at runtime using a combination of user password and hardware-bound secrets.
 *   **Two-Factor Authentication**: Support for TOTP (Google Authenticator, Authy) for sensitive operations.
 *   **No Centralized Storage**: Your keys never leave your device. CriptoGualet does not have a "cloud" component for your funds.
+*   **Post-Quantum Readiness**: Centralized `CryptoPolicy` and `TransportSecurity` layers, a live cryptographic inventory, and a staged hybrid TLS (`X25519MLKEM768`) rollout. See [PQC Readiness](docs/security/PQC_READINESS.md).
 
 ---
 

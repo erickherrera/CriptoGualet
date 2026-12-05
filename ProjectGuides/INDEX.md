@@ -23,6 +23,10 @@ This comprehensive documentation suite provides complete architectural, technica
 ### Feature Guides
 - [Expandable Wallet Card Usage](EXPANDABLE_WALLET_USAGE.md) - Reusable Qt wallet component
 
+### Security
+- [Post-Quantum Readiness and Cryptographic Inventory](../docs/security/PQC_READINESS.md) - Crypto inventory, PQC migration waves, hybrid TLS rollout
+- [PQC Vendor and Code-Signing Requirements](../docs/security/PQC_VENDOR_REQUIREMENTS.md) - Contract clauses, questionnaires, release-integrity checklist
+
 ---
 
 ## Documentation Structure

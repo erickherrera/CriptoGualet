@@ -6,7 +6,11 @@ find_package(unofficial-secp256k1 CONFIG REQUIRED)
 # ---- Crypto library (cryptographic functions) ----
 add_library(Crypto STATIC
   "Crypto.cpp"
+  "CryptoPolicy.cpp"
+  "Signer.cpp"
   "include/Crypto.h"
+  "include/CryptoPolicy.h"
+  "include/Signer.h"
 )
 target_include_directories(Crypto PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/include"

@@ -1,5 +1,6 @@
 #include "WalletAPI.h"
 #include "Crypto.h"
+#include "Signer.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -542,7 +543,7 @@ bool BuildNestedP2wpkhScriptCode(const std::string& p2sh_script_hex,
     }
 
     std::vector<uint8_t> public_key;
-    if (!Crypto::DerivePublicKey(private_key, public_key)) {
+    if (!Crypto::GetSigner().DerivePublicKey(private_key, public_key)) {
         return false;
     }
 
@@ -1166,7 +1167,7 @@ SendTransactionResult SimpleWallet::SendFunds(
         const auto& priv_key = key_it->second;
 
         Crypto::ECDSASignature signature;
-        if (!Crypto::SignHash(priv_key, hash_bytes, signature)) {
+        if (!Crypto::GetSigner().Sign(priv_key, hash_bytes, signature)) {
             result.error_message = "Failed to sign transaction hash " + std::to_string(i);
             return result;
         }
@@ -1181,7 +1182,7 @@ SendTransactionResult SimpleWallet::SendFunds(
 
         // Extract public key from private key
         std::vector<uint8_t> public_key;
-        if (!Crypto::DerivePublicKey(priv_key, public_key)) {
+        if (!Crypto::GetSigner().DerivePublicKey(priv_key, public_key)) {
             result.error_message = "Failed to derive public key from private key";
             return result;
         }
@@ -2038,7 +2039,7 @@ LitecoinSendResult LitecoinWallet::SendFunds(
 
         // Sign the hash
         Crypto::ECDSASignature signature;
-        if (!Crypto::SignHash(priv_key, hash_bytes, signature)) {
+        if (!Crypto::GetSigner().Sign(priv_key, hash_bytes, signature)) {
             result.error_message = "Failed to sign transaction hash " + std::to_string(i);
             return result;
         }
@@ -2053,7 +2054,7 @@ LitecoinSendResult LitecoinWallet::SendFunds(
 
         // Extract public key from private key
         std::vector<uint8_t> public_key;
-        if (!Crypto::DerivePublicKey(priv_key, public_key)) {
+        if (!Crypto::GetSigner().DerivePublicKey(priv_key, public_key)) {
             result.error_message = "Failed to derive public key from private key";
             return result;
         }

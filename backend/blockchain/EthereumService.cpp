@@ -1,7 +1,8 @@
 #include "EthereumService.h"
 #include "../core/include/Crypto.h"
+#include "../core/include/Signer.h"
 #include "../utils/include/RLPEncoder.h"
-#include <cpr/cpr.h>
+#include "TransportSecurity.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -311,30 +312,25 @@ std::string EtherscanProvider::makeRequest(const std::string& endpoint,
         url += "&apikey=" + m_apiToken;
     }
 
-    cpr::Header headers{{"Accept", "application/json"},
-                        {"User-Agent", "CriptoGualet/1.0"}};
     try {
-        std::string response_body;
-        cpr::WriteCallback writer{[&response_body](const std::string_view& data, intptr_t) {
-            if (data.size() > kMaxResponseBytes - response_body.size()) {
-                return false;
-            }
-            response_body.append(data.data(), data.size());
-            return true;
-        }};
+        TransportSecurity::Request request;
+        request.url = url;
+        request.headers = {{"Accept", "application/json"}, {"User-Agent", "CriptoGualet/1.0"}};
+        request.timeout_ms = postHex.empty() ? 10000 : 15000;
+        request.connect_timeout_ms = 5000;
+        request.max_response_bytes = kMaxResponseBytes;
 
-        cpr::Response response;
         if (postHex.empty()) {
-            response = cpr::Get(cpr::Url{url}, cpr::Timeout{10000}, cpr::ConnectTimeout{5000},
-                                headers, writer, cpr::VerifySsl{true}, cpr::Redirect{false});
+            request.method = TransportSecurity::Method::Get;
         } else {
-            response = cpr::Post(cpr::Url{url}, cpr::Payload{{"hex", postHex}}, headers, writer,
-                                 cpr::Timeout{15000}, cpr::ConnectTimeout{5000},
-                                 cpr::VerifySsl{true}, cpr::Redirect{false});
+            request.method = TransportSecurity::Method::Post;
+            request.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
+            request.body = "hex=" + postHex;
         }
 
-        if (response.error.code == cpr::ErrorCode::OK && response.status_code == 200) {
-            return response_body;
+        const TransportSecurity::Response response = TransportSecurity::Perform(request);
+        if (response.transport_ok && response.status_code == 200) {
+            return response.body;
         }
     } catch (const std::exception&) {
     }
@@ -737,7 +733,7 @@ std::optional<std::string> EthereumClient::CreateSignedTransaction(
     }
 
     Crypto::RecoverableSignature signature;
-    if (!Crypto::SignHashRecoverable(private_key_bytes, tx_hash, signature) ||
+    if (!Crypto::GetSigner().SignRecoverable(private_key_bytes, tx_hash, signature) ||
         (signature.recovery_id < 0 || signature.recovery_id > 1)) {
         return std::nullopt;
     }
@@ -812,7 +808,7 @@ std::optional<std::string> EthereumClient::CreateEIP1559Transaction(
     }
 
     Crypto::RecoverableSignature signature;
-    if (!Crypto::SignHashRecoverable(private_key_bytes, tx_hash, signature) ||
+    if (!Crypto::GetSigner().SignRecoverable(private_key_bytes, tx_hash, signature) ||
         (signature.recovery_id < 0 || signature.recovery_id > 1)) {
         return std::nullopt;
     }

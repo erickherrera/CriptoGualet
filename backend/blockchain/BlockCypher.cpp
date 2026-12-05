@@ -1,6 +1,6 @@
 #include "BlockCypher.h"
 #include "../core/include/Crypto.h"
-#include <cpr/cpr.h>
+#include "TransportSecurity.h"
 #include <cctype>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -181,34 +181,26 @@ std::string BlockCypherClient::MakeRequest(const std::string& endpointPath,
             return "";
         }
 
-        std::string response_body;
-        cpr::WriteCallback writer{[&response_body](const std::string_view& data, intptr_t) {
-            if (data.size() > kMaxResponseBytes - response_body.size()) {
-                return false;
-            }
-            response_body.append(data.data(), data.size());
-            return true;
-        }};
-
-        cpr::Response response;
-        if (isGetRequest) {
-            response = cpr::Get(cpr::Url{url}, cpr::Header{{"User-Agent", "CriptoGualet/1.0"}},
-                                writer, cpr::Timeout{15000}, cpr::ConnectTimeout{5000},
-                                cpr::VerifySsl{true}, cpr::Redirect{false});
-        } else {
-            response = cpr::Post(cpr::Url{url}, cpr::Body{requestPayload},
-                                 cpr::Header{{"Content-Type", "application/json"},
-                                             {"User-Agent", "CriptoGualet/1.0"}},
-                                 writer, cpr::Timeout{15000}, cpr::ConnectTimeout{5000},
-                                 cpr::VerifySsl{true}, cpr::Redirect{false});
+        TransportSecurity::Request request;
+        request.url = url;
+        request.method =
+            isGetRequest ? TransportSecurity::Method::Get : TransportSecurity::Method::Post;
+        request.headers = {{"User-Agent", "CriptoGualet/1.0"}};
+        if (!isGetRequest) {
+            request.headers.emplace_back("Content-Type", "application/json");
+            request.body = requestPayload;
         }
+        request.timeout_ms = 15000;
+        request.connect_timeout_ms = 5000;
+        request.max_response_bytes = kMaxResponseBytes;
 
-        if (response.error.code != cpr::ErrorCode::OK) {
+        const TransportSecurity::Response response = TransportSecurity::Perform(request);
+        if (!response.transport_ok) {
             REPO_LOG_ERROR("BlockCypher", "Request transport failed");
             return "";
         }
         if (response.status_code >= 200 && response.status_code < 300) {
-            return response_body;
+            return response.body;
         }
 
         // Do not log the URL or response body: either may contain credentials or

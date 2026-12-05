@@ -480,7 +480,7 @@ Result<bool> WalletRepository::storeEncryptedSeed(int userId, const std::string&
                       static_cast<int>(encryptedSeed.salt.size()), SQLITE_STATIC);
     sqlite3_bind_blob(stmt, 4, encryptedSeed.verification_hash.data(),
                       static_cast<int>(encryptedSeed.verification_hash.size()), SQLITE_STATIC);
-    sqlite3_bind_int(stmt, 5, 600000);  // PBKDF2 iterations
+    sqlite3_bind_int(stmt, 5, static_cast<int>(encryptedSeed.iteration_count));
 
     rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
@@ -500,7 +500,7 @@ Result<std::vector<std::string>> WalletRepository::retrieveDecryptedSeed(
 
     // Retrieve encrypted seed from database
     const std::string sql = R"(
-        SELECT encrypted_seed, encryption_salt, verification_hash
+        SELECT encrypted_seed, encryption_salt, verification_hash, key_derivation_iterations
         FROM encrypted_seeds
         WHERE user_id = ?
     )";
@@ -546,6 +546,11 @@ Result<std::vector<std::string>> WalletRepository::retrieveDecryptedSeed(
     if (hashData && hashSize > 0) {
         encryptedSeed.verification_hash.assign(static_cast<const uint8_t*>(hashData),
                                                static_cast<const uint8_t*>(hashData) + hashSize);
+    }
+
+    const int storedIterations = sqlite3_column_int(stmt, 3);
+    if (storedIterations > 0) {
+        encryptedSeed.iteration_count = static_cast<uint32_t>(storedIterations);
     }
 
     sqlite3_finalize(stmt);

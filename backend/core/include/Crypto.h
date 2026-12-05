@@ -66,8 +66,11 @@ void SecureWipeMnemonic(std::vector<std::string>& mnemonic);
 // RAII guard that securely wipes a contiguous memory region on destruction.
 class SecureWipeGuard {
   public:
-    SecureWipeGuard(void* data, size_t size) noexcept : data_(data), size_(size) {}
-    ~SecureWipeGuard() { SecureClear(data_, size_); }
+    SecureWipeGuard(void* data, size_t size) noexcept : data_(data), size_(size) {
+    }
+    ~SecureWipeGuard() {
+        SecureClear(data_, size_);
+    }
 
     SecureWipeGuard(const SecureWipeGuard&) = delete;
     SecureWipeGuard& operator=(const SecureWipeGuard&) = delete;
@@ -104,6 +107,12 @@ struct EncryptedSeed {
     std::vector<uint8_t> salt;
     std::vector<uint8_t> encrypted_data;
     std::vector<uint8_t> verification_hash;
+    // Persisted in encrypted_seeds.key_derivation_iterations so a future work
+    // factor change does not strand existing seed vaults.
+    uint32_t iteration_count = 600000;
+    // 1 = legacy [IV][TAG][ciphertext] blob, 2 = self-describing envelope with
+    // algorithm identifiers and authenticated KDF parameters.
+    uint8_t format_version = 1;
 };
 
 bool EncryptSeedPhrase(const std::string& password, const std::vector<std::string>& mnemonic,

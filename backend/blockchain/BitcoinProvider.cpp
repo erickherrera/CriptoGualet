@@ -1,7 +1,7 @@
 #include "include/BitcoinProvider.h"
 #include "../core/include/Crypto.h"
 #include "include/BlockCypher.h"
-#include <cpr/cpr.h>
+#include "TransportSecurity.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -487,42 +487,29 @@ class BitcoinRpcProvider : public BitcoinProvider {
         }
 
         try {
-            json payload = {
+            const json payload = {
                 {"jsonrpc", "1.0"}, {"id", "criptogualet"}, {"method", method}, {"params", params}};
-            cpr::Header headers{{"Content-Type", "application/json"},
-                                {"Accept", "application/json"},
-                                {"User-Agent", "CriptoGualet/1.0"}};
 
-            std::string response_body;
-            cpr::WriteCallback writer{[&response_body](const std::string_view& data, intptr_t) {
-                if (data.size() > kMaxResponseBytes - response_body.size()) {
-                    return false;
-                }
-                response_body.append(data.data(), data.size());
-                return true;
-            }};
+            TransportSecurity::Request request;
+            request.url = m_rpcUrl;
+            request.method = TransportSecurity::Method::Post;
+            request.headers = {{"Content-Type", "application/json"},
+                               {"Accept", "application/json"},
+                               {"User-Agent", "CriptoGualet/1.0"}};
+            request.body = payload.dump();
+            request.basic_auth_user = m_rpcUsername;
+            request.basic_auth_password = m_rpcPassword;
+            request.timeout_ms = 10000;
+            request.connect_timeout_ms = 5000;
+            request.max_response_bytes = kMaxResponseBytes;
+            request.allow_insecure_loopback = m_allowInsecureHttp;
 
-            cpr::Response response;
-            // NOLINTBEGIN(bugprone-branch-clone): Conditional auth parameter
-            if (!m_rpcUsername.empty()) {
-                response = cpr::Post(
-                    cpr::Url{m_rpcUrl}, cpr::Body{payload.dump()}, headers,
-                    cpr::Authentication{m_rpcUsername, m_rpcPassword, cpr::AuthMode::BASIC}, writer,
-                    cpr::Timeout{10000}, cpr::ConnectTimeout{5000}, cpr::VerifySsl{true},
-                    cpr::Redirect{false});
-            } else {
-                response = cpr::Post(cpr::Url{m_rpcUrl}, cpr::Body{payload.dump()}, headers, writer,
-                                     cpr::Timeout{10000}, cpr::ConnectTimeout{5000},
-                                     cpr::VerifySsl{true}, cpr::Redirect{false});
-            }
-            // NOLINTEND(bugprone-branch-clone)
-
-            if (response.error.code != cpr::ErrorCode::OK || response.status_code < 200 ||
-                response.status_code >= 300 || response_body.empty()) {
+            const TransportSecurity::Response response = TransportSecurity::Perform(request);
+            if (!response.Ok() || response.body.empty()) {
                 return std::nullopt;
             }
 
-            json parsed = json::parse(response_body);
+            json parsed = json::parse(response.body);
             if (!parsed.is_object() || !parsed.contains("id") || parsed["id"] != "criptogualet" ||
                 !parsed.contains("error") || !parsed["error"].is_null() ||
                 !parsed.contains("result")) {
