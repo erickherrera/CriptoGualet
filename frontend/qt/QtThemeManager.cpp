@@ -313,8 +313,9 @@ void QtThemeManager::registerThemedWidget(QWidget* widget, std::function<void()>
 
     if (isNew) {
         widget->installEventFilter(this);
-        connect(widget, &QObject::destroyed, this,
-                [this, widget]() { m_themedWidgets.remove(widget); });
+        connect(widget, &QObject::destroyed, this, [this, widget]() {
+            m_themedWidgets.remove(widget);
+        });
     }
 
     if (!alreadyApplied && widget->isVisible()) {
@@ -450,7 +451,8 @@ const QtThemeManager::ThemeCache& QtThemeManager::ensureThemeCache(ThemeType the
 
     cache.palette = buildPalette();
 
-    cache.buttonStyleSheet = QStringLiteral(R"(
+    cache.buttonStyleSheet =
+        QStringLiteral(R"(
         QPushButton {
             background-color: %1;
             color: %2;
@@ -475,13 +477,13 @@ const QtThemeManager::ThemeCache& QtThemeManager::ensureThemeCache(ThemeType the
             border-color: %11;
         }
     )")
-                                 .arg(surfaceHex, textHex, accentHex, buttonFamily)
-                                 .arg(buttonPt)
-                                 .arg(accentLight120, accentLight130, accentDark120,
-                                      m_surfaceColor.darker(150).name(),
-                                      m_textColor.darker(200).name(), accentDark200);
+            .arg(surfaceHex, textHex, accentHex, buttonFamily)
+            .arg(buttonPt)
+            .arg(accentLight120, accentLight130, accentDark120, m_surfaceColor.darker(150).name(),
+                 m_textColor.darker(200).name(), accentDark200);
 
-    cache.outlinedButtonStyleSheet = QStringLiteral(R"(
+    cache.outlinedButtonStyleSheet =
+        QStringLiteral(R"(
         QPushButton {
             background-color: transparent;
             color: %1;
@@ -505,13 +507,13 @@ const QtThemeManager::ThemeCache& QtThemeManager::ensureThemeCache(ThemeType the
             border-color: %9;
         }
     )")
-                                         .arg(textHex, accentHex, buttonFamily)
-                                         .arg(buttonPt)
-                                         .arg(lightInfoHex, accentLight110,
-                                              m_lightInfoColor.darker(110).name(), disabledTextHex,
-                                              secondaryHex);
+            .arg(textHex, accentHex, buttonFamily)
+            .arg(buttonPt)
+            .arg(lightInfoHex, accentLight110, m_lightInfoColor.darker(110).name(), disabledTextHex,
+                 secondaryHex);
 
-    cache.lineEditStyleSheet = QStringLiteral(R"(
+    cache.lineEditStyleSheet =
+        QStringLiteral(R"(
         QLineEdit {
             background-color: %1;
             color: %2;
@@ -532,12 +534,10 @@ const QtThemeManager::ThemeCache& QtThemeManager::ensureThemeCache(ThemeType the
             border-color: %10;
         }
     )")
-                                   .arg(surfaceHex, textHex, secondaryHex, textFamily)
-                                   .arg(textPt)
-                                   .arg(accentLight150, focusBorderHex,
-                                        m_surfaceColor.darker(120).name(),
-                                        m_textColor.darker(150).name(),
-                                        m_secondaryColor.darker(150).name());
+            .arg(surfaceHex, textHex, secondaryHex, textFamily)
+            .arg(textPt)
+            .arg(accentLight150, focusBorderHex, m_surfaceColor.darker(120).name(),
+                 m_textColor.darker(150).name(), m_secondaryColor.darker(150).name());
 
     cache.labelStyleSheet = QStringLiteral(R"(
         QLabel {

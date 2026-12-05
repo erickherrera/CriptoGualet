@@ -1,7 +1,7 @@
 #include "include/BitcoinProvider.h"
 #include "../core/include/Crypto.h"
-#include "include/BlockCypher.h"
 #include "TransportSecurity.h"
+#include "include/BlockCypher.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -246,8 +246,7 @@ std::optional<uint64_t> BtcToSatoshis(const json& value) {
         }
         const long double satoshis =
             std::round(static_cast<long double>(btc) * static_cast<long double>(kSatoshisPerBtc));
-        if (satoshis < 0.0L ||
-            satoshis > static_cast<long double>(kMaxBitcoinSatoshis)) {
+        if (satoshis < 0.0L || satoshis > static_cast<long double>(kMaxBitcoinSatoshis)) {
             return std::nullopt;
         }
         return static_cast<uint64_t>(satoshis);

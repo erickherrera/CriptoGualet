@@ -27,8 +27,8 @@
 #include <QStringList>
 #include <QVBoxLayout>
 #include <QWidget>
-#include <memory>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -199,11 +199,13 @@ class QtWalletUI : public QWidget {
 
     // Private helpers for sending real transactions. These are static so background
     // workers never dereference the UI object.
-    static SendOperationResult sendRealTransaction(
-        const QString& recipientAddress, uint64_t amountSatoshis, uint64_t feeSatoshis,
-        const QString& password, const QString& fromAddress, int userId,
-        Repository::WalletRepository* walletRepository, WalletAPI::SimpleWallet* wallet,
-        std::uint64_t generation);
+    static SendOperationResult sendRealTransaction(const QString& recipientAddress,
+                                                   uint64_t amountSatoshis, uint64_t feeSatoshis,
+                                                   const QString& password,
+                                                   const QString& fromAddress, int userId,
+                                                   Repository::WalletRepository* walletRepository,
+                                                   WalletAPI::SimpleWallet* wallet,
+                                                   std::uint64_t generation);
 
     // Private helper for deriving private key
     static std::vector<uint8_t> derivePrivateKeyForAddress(

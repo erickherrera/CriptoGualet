@@ -51,8 +51,7 @@ std::optional<std::string> NormalizeUint256Decimal(const std::string& value) {
     }
 
     const size_t first_nonzero = value.find_first_not_of('0');
-    std::string normalized =
-        first_nonzero == std::string::npos ? "0" : value.substr(first_nonzero);
+    std::string normalized = first_nonzero == std::string::npos ? "0" : value.substr(first_nonzero);
     constexpr size_t kMaxLength = sizeof(kMaxUint256Decimal) - 1;
     if (normalized.size() > kMaxLength ||
         (normalized.size() == kMaxLength && normalized.compare(kMaxUint256Decimal) > 0)) {
@@ -122,8 +121,7 @@ std::optional<std::string> AddUint256Decimal(const std::string& left, const std:
     return NormalizeUint256Decimal(value);
 }
 
-std::optional<std::string> MultiplyUint256ByUint64(const std::string& value,
-                                                   uint64_t multiplier) {
+std::optional<std::string> MultiplyUint256ByUint64(const std::string& value, uint64_t multiplier) {
     constexpr uint32_t kBase = 1000000000U;
     if (value == "0" || multiplier == 0) {
         return std::string("0");
@@ -387,8 +385,7 @@ bool ReadUInt32LE(const std::vector<uint8_t>& data, size_t& offset, uint32_t& va
     if (offset > data.size() || data.size() - offset < 4) {
         return false;
     }
-    value = static_cast<uint32_t>(data[offset]) |
-            (static_cast<uint32_t>(data[offset + 1]) << 8) |
+    value = static_cast<uint32_t>(data[offset]) | (static_cast<uint32_t>(data[offset + 1]) << 8) |
             (static_cast<uint32_t>(data[offset + 2]) << 16) |
             (static_cast<uint32_t>(data[offset + 3]) << 24);
     offset += 4;
@@ -574,9 +571,9 @@ bool BuildNestedP2wpkhScriptCode(const std::string& p2sh_script_hex,
     return true;
 }
 
-bool VerifySigningHashes(
-    const BlockCypher::CreateTransactionResponse& created,
-    const std::map<std::string, std::vector<uint8_t>>& private_keys, std::string& error) {
+bool VerifySigningHashes(const BlockCypher::CreateTransactionResponse& created,
+                         const std::map<std::string, std::vector<uint8_t>>& private_keys,
+                         std::string& error) {
     if (!created.tosign_tx.empty()) {
         if (created.tosign_tx.size() != created.tosign.size()) {
             error = "Provider returned an inconsistent number of signing transactions";
@@ -599,8 +596,7 @@ bool VerifySigningHashes(
             }
 
             ParsedRawTransaction parsed_tx;
-            if (!ParseRawTransaction(raw_tx, parsed_tx) ||
-                parsed_tx.version != created.tx.ver ||
+            if (!ParseRawTransaction(raw_tx, parsed_tx) || parsed_tx.version != created.tx.ver ||
                 parsed_tx.lock_time != created.tx.lock_time ||
                 parsed_tx.inputs.size() != created.tx.inputs.size() ||
                 parsed_tx.outputs.size() != created.tx.outputs.size()) {
@@ -691,8 +687,8 @@ bool VerifySigningHashes(
                 error = "Unsupported P2SH input; refusing to sign an unverifiable hash";
                 return false;
             }
-            computed = Crypto::CreateSegWitSigHash(local_tx, i, script_code_hex,
-                                                   input.output_value, computed_hash);
+            computed = Crypto::CreateSegWitSigHash(local_tx, i, script_code_hex, input.output_value,
+                                                   computed_hash);
         } else if (script_type == "pay-to-witness-pubkey-hash" || IsP2wpkhScript(script_bytes)) {
             computed = Crypto::CreateSegWitSigHash(local_tx, i, input.script, input.output_value,
                                                    computed_hash);
@@ -716,11 +712,11 @@ bool VerifySigningHashes(
     return true;
 }
 
-bool ValidateCreatedTransaction(
-    const BlockCypher::CreateTransactionResponse& created,
-    const BlockCypher::CreateTransactionRequest& request,
-    const std::set<std::string>& source_addresses, uint64_t authorized_fee,
-    uint64_t max_amount, uint64_t& actual_fee, std::string& error) {
+bool ValidateCreatedTransaction(const BlockCypher::CreateTransactionResponse& created,
+                                const BlockCypher::CreateTransactionRequest& request,
+                                const std::set<std::string>& source_addresses,
+                                uint64_t authorized_fee, uint64_t max_amount, uint64_t& actual_fee,
+                                std::string& error) {
     if (created.errors.empty() == false || created.raw_tx_json.empty()) {
         error = "Provider returned an incomplete transaction template";
         return false;
@@ -756,16 +752,14 @@ bool ValidateCreatedTransaction(
         }
 
         if (!input.prev_hash.empty()) {
-            const std::string outpoint =
-                input.prev_hash + ":" + std::to_string(input.output_index);
+            const std::string outpoint = input.prev_hash + ":" + std::to_string(input.output_index);
             if (!outpoints.insert(outpoint).second) {
                 error = "Provider returned a duplicate transaction input";
                 return false;
             }
         }
 
-        if (input.output_value == 0 ||
-            !CheckedAdd(input_total, input.output_value, input_total) ||
+        if (input.output_value == 0 || !CheckedAdd(input_total, input.output_value, input_total) ||
             input_total > max_amount) {
             error = "Provider returned invalid input amounts";
             return false;
@@ -1088,9 +1082,9 @@ SendTransactionResult SimpleWallet::SendFunds(
     uint64_t total_required = 0;
     if (!CheckedAdd(amount_satoshis, fee_satoshis, total_required) ||
         total_available < total_required) {
-        result.error_message =
-            "Insufficient funds. Available: " + std::to_string(total_available) +
-            " satoshis, Required: " + std::to_string(total_required) + " satoshis";
+        result.error_message = "Insufficient funds. Available: " + std::to_string(total_available) +
+                               " satoshis, Required: " + std::to_string(total_required) +
+                               " satoshis";
         return result;
     }
 
@@ -1394,8 +1388,7 @@ SendTransactionResult SimpleWallet::CreateCPFPTransaction(
 
     // 2. Create a "sweep" transaction from our_address back to our_address
     // with a fee that covers both the parent and the child.
-    if (parent_output_value == 0 ||
-        parent_output_value > MaxAmountForNetwork(current_network) ||
+    if (parent_output_value == 0 || parent_output_value > MaxAmountForNetwork(current_network) ||
         250ULL > (std::numeric_limits<uint64_t>::max)() / fee_rate) {
         result.error_message = "Parent output value is invalid.";
         return result;
@@ -1454,8 +1447,8 @@ uint64_t SimpleWallet::ConvertBTCToSatoshis(double btc_amount) {
     if (!std::isfinite(btc_amount) || btc_amount < 0.0) {
         return 0;
     }
-    const long double satoshis =
-        std::round(static_cast<long double>(btc_amount) * static_cast<long double>(kSatoshisPerBtc));
+    const long double satoshis = std::round(static_cast<long double>(btc_amount) *
+                                            static_cast<long double>(kSatoshisPerBtc));
     if (satoshis < 0.0L || satoshis > static_cast<long double>(kMaxBitcoinSatoshis)) {
         return 0;
     }
@@ -1671,8 +1664,7 @@ EthereumSendResult EthereumWallet::SendFunds(const std::string& from_address,
             result.error_message = "Failed to estimate gas price";
             return result;
         }
-        gas_price_wei =
-            DecimalScaledToUint256(gas_price_result->propose_gas_price, 9);
+        gas_price_wei = DecimalScaledToUint256(gas_price_result->propose_gas_price, 9);
     } else {
         gas_price_wei = DecimalScaledToUint256(gas_price_gwei, 9);
     }
@@ -1682,8 +1674,7 @@ EthereumSendResult EthereumWallet::SendFunds(const std::string& from_address,
     }
 
     const auto gas_cost = MultiplyUint256ByUint64(*gas_price_wei, gas_limit);
-    const auto total_cost =
-        gas_cost ? AddUint256Decimal(*value_wei, *gas_cost) : std::nullopt;
+    const auto total_cost = gas_cost ? AddUint256Decimal(*value_wei, *gas_cost) : std::nullopt;
     if (!total_cost) {
         result.error_message = "Transaction cost exceeds the uint256 range";
         return result;
@@ -1704,9 +1695,9 @@ EthereumSendResult EthereumWallet::SendFunds(const std::string& from_address,
         return result;
     }
 
-    auto signed_tx = client->CreateSignedTransaction(from_address, to_address, *value_wei,
-                                                     *gas_price_wei, gas_limit, private_key_hex,
-                                                     *chain_id);
+    auto signed_tx =
+        client->CreateSignedTransaction(from_address, to_address, *value_wei, *gas_price_wei,
+                                        gas_limit, private_key_hex, *chain_id);
     if (!signed_tx.has_value()) {
         result.error_message = "Failed to create signed transaction";
         return result;
@@ -1726,13 +1717,10 @@ EthereumSendResult EthereumWallet::SendFunds(const std::string& from_address,
     return result;
 }
 
-EthereumSendResult EthereumWallet::SendToken(const std::string& from_address,
-                                             const std::string& contract_address,
-                                             const std::string& to_address,
-                                             const std::string& amount_raw,
-                                             const std::string& private_key_hex,
-                                             const std::string& gas_price_gwei,
-                                             uint64_t gas_limit) {
+EthereumSendResult EthereumWallet::SendToken(
+    const std::string& from_address, const std::string& contract_address,
+    const std::string& to_address, const std::string& amount_raw,
+    const std::string& private_key_hex, const std::string& gas_price_gwei, uint64_t gas_limit) {
     EthereumSendResult result;
     result.success = false;
     result.total_cost_eth = 0.0;
@@ -1743,8 +1731,7 @@ EthereumSendResult EthereumWallet::SendToken(const std::string& from_address,
     }
 
     const std::string zero_address = "0x0000000000000000000000000000000000000000";
-    if (!client->IsValidAddress(from_address) ||
-        LowercaseAscii(from_address) == zero_address) {
+    if (!client->IsValidAddress(from_address) || LowercaseAscii(from_address) == zero_address) {
         result.error_message = "Invalid source address";
         return result;
     }
@@ -1784,8 +1771,7 @@ EthereumSendResult EthereumWallet::SendToken(const std::string& from_address,
             result.error_message = "Failed to estimate gas price";
             return result;
         }
-        gas_price_wei =
-            DecimalScaledToUint256(gas_price_result->propose_gas_price, 9);
+        gas_price_wei = DecimalScaledToUint256(gas_price_result->propose_gas_price, 9);
     } else {
         gas_price_wei = DecimalScaledToUint256(gas_price_gwei, 9);
     }

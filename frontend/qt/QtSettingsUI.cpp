@@ -93,7 +93,9 @@ QtSettingsUI::QtSettingsUI(QWidget* parent)
 
     // Register for visibility-aware theme updates (hidden pages defer work until shown)
     if (m_themeManager) {
-        m_themeManager->registerThemedWidget(this, [this]() { applyTheme(); });
+        m_themeManager->registerThemedWidget(this, [this]() {
+            applyTheme();
+        });
     }
 }
 

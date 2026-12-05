@@ -39,7 +39,9 @@ QtExpandableWalletCard::QtExpandableWalletCard(QtThemeManager* themeManager, QWi
 
     // Register for visibility-aware theme updates (deferred while wallet page is hidden)
     if (m_themeManager) {
-        m_themeManager->registerThemedWidget(this, [this]() { onThemeChanged(); });
+        m_themeManager->registerThemedWidget(this, [this]() {
+            onThemeChanged();
+        });
     }
 }
 

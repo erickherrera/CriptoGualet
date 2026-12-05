@@ -1,12 +1,12 @@
 #include "QtSidebar.h"
 #include "QtThemeManager.h"
 
+#include <QtGlobal>
 #include <QHBoxLayout>
 #include <QPainter>
 #include <QPixmap>
 #include <QStyle>
 #include <QSvgRenderer>
-#include <QtGlobal>
 
 QtSidebar::QtSidebar(QtThemeManager* themeManager, QWidget* parent)
     : QWidget(parent),
@@ -29,7 +29,9 @@ QtSidebar::QtSidebar(QtThemeManager* themeManager, QWidget* parent)
 
     // Register for visibility-aware theme updates
     if (m_themeManager) {
-        m_themeManager->registerThemedWidget(this, [this]() { applyTheme(); });
+        m_themeManager->registerThemedWidget(this, [this]() {
+            applyTheme();
+        });
     }
 }
 
@@ -85,8 +87,9 @@ void QtSidebar::setupUI() {
     m_signOutItem = createNavButton("Sign Out", "signOutIcon", "signOutText",
                                     "sidebar-nav-button signout-button", /*isSignOut=*/true);
     m_navLayout->addWidget(m_signOutItem.button);
-    connect(m_signOutItem.button, &QPushButton::clicked, this,
-            [this]() { emit signOutRequested(); });
+    connect(m_signOutItem.button, &QPushButton::clicked, this, [this]() {
+        emit signOutRequested();
+    });
 
     m_mainLayout->addWidget(m_sidebarContent);
 
@@ -275,9 +278,9 @@ void QtSidebar::animateSidebar(bool expand) {
     // keep a natural, consistent velocity without feeling sluggish.
     const qreal remainingFraction =
         qBound(0.0, static_cast<qreal>(qAbs(targetWidth - startWidth)) / totalDistance, 1.0);
-    const int adjustedDuration = qBound(
-        MIN_ANIMATION_DURATION_MS,
-        static_cast<int>(ANIMATION_DURATION_MS * remainingFraction), ANIMATION_DURATION_MS);
+    const int adjustedDuration =
+        qBound(MIN_ANIMATION_DURATION_MS,
+               static_cast<int>(ANIMATION_DURATION_MS * remainingFraction), ANIMATION_DURATION_MS);
 
     m_widthAnimation->setDuration(adjustedDuration);
     m_widthAnimation->setStartValue(startWidth);
@@ -479,10 +482,9 @@ void QtSidebar::showHoverLabel(const QString& text, QPushButton* anchorButton, b
     if (isSignOut) {
         const QString accentColor = m_themeManager->accentColor().name();
         QtThemeManager::applyStyleSheetIfChanged(
-            m_hoverLabel,
-            QStringLiteral("background-color: %1; color: white; padding: 6px 12px; "
-                           "border-radius: 6px; border: 1px solid %1;")
-                .arg(accentColor));
+            m_hoverLabel, QStringLiteral("background-color: %1; color: white; padding: 6px 12px; "
+                                         "border-radius: 6px; border: 1px solid %1;")
+                              .arg(accentColor));
     } else {
         QtThemeManager::applyStyleSheetIfChanged(
             m_hoverLabel,

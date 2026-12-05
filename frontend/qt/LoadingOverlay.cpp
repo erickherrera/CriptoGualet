@@ -81,40 +81,38 @@ void LoadingOverlay::runTransition(const QString& message, std::function<void()>
     installInputBlocker();
 
     QPointer<LoadingOverlay> self(this);
-    startFade(
-        0.0, 1.0, 90, QEasingCurve::OutCubic,
-        [self, work = std::move(work), onFinished = std::move(onFinished)]() mutable {
-            if (!self) {
-                return;
-            }
+    startFade(0.0, 1.0, 90, QEasingCurve::OutCubic,
+              [self, work = std::move(work), onFinished = std::move(onFinished)]() mutable {
+                  if (!self) {
+                      return;
+                  }
 
-            // Execute the work (e.g. atomic theme switch) while fully covered by the overlay.
-            if (work) {
-                work();
-            }
+                  // Execute the work (e.g. atomic theme switch) while fully covered by the overlay.
+                  if (work) {
+                      work();
+                  }
 
-            // Hold briefly at peak opacity so the newly painted frame settles and the spinner
-            // visibly registers before dissolving cleanly back to the app.
-            QTimer::singleShot(70, self.data(),
-                               [self, onFinished = std::move(onFinished)]() mutable {
-                                   if (!self) {
-                                       return;
-                                   }
-                                   self->startFade(
-                                       1.0, 0.0, 150, QEasingCurve::InOutCubic,
-                                       [self, onFinished = std::move(onFinished)]() mutable {
-                                           if (!self) {
-                                               return;
-                                           }
-                                           self->m_transitioning = false;
-                                           self->m_message.clear();
-                                           self->hide();
-                                           if (onFinished) {
-                                               onFinished();
-                                           }
-                                       });
-                               });
-        });
+                  // Hold briefly at peak opacity so the newly painted frame settles and the spinner
+                  // visibly registers before dissolving cleanly back to the app.
+                  QTimer::singleShot(
+                      70, self.data(), [self, onFinished = std::move(onFinished)]() mutable {
+                          if (!self) {
+                              return;
+                          }
+                          self->startFade(1.0, 0.0, 150, QEasingCurve::InOutCubic,
+                                          [self, onFinished = std::move(onFinished)]() mutable {
+                                              if (!self) {
+                                                  return;
+                                              }
+                                              self->m_transitioning = false;
+                                              self->m_message.clear();
+                                              self->hide();
+                                              if (onFinished) {
+                                                  onFinished();
+                                              }
+                                          });
+                      });
+              });
 }
 
 void LoadingOverlay::startFade(qreal startValue, qreal endValue, int durationMs,
@@ -246,8 +244,8 @@ void LoadingOverlay::paintEvent(QPaintEvent*) {
 
         // Status label below spinner
         p.setPen(QColor(244, 244, 245, 235));
-        const QRectF textRect(cardRect.left() + 16, cardRect.bottom() - 36,
-                              cardRect.width() - 32, 24);
+        const QRectF textRect(cardRect.left() + 16, cardRect.bottom() - 36, cardRect.width() - 32,
+                              24);
         p.drawText(textRect, Qt::AlignCenter, m_message);
     }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QTimer>
 #include <QColor>
 #include <QHideEvent>
 #include <QPaintEvent>
@@ -8,7 +9,6 @@
 #include <QPropertyAnimation>
 #include <QShowEvent>
 #include <QString>
-#include <QTimer>
 #include <QWidget>
 #include <functional>
 
@@ -50,8 +50,8 @@ class LoadingOverlay : public QWidget {
   private:
     void installInputBlocker();
     void removeInputBlocker();
-    void startFade(qreal startValue, qreal endValue, int durationMs,
-                   QEasingCurve::Type easing, std::function<void()> onDone);
+    void startFade(qreal startValue, qreal endValue, int durationMs, QEasingCurve::Type easing,
+                   std::function<void()> onDone);
 
     QTimer* m_timer;
     QPropertyAnimation* m_fadeAnimation;

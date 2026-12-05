@@ -3,7 +3,6 @@
 
 #include <QTimer>
 #include <QtConcurrent/QtConcurrent>
-#include <algorithm>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGraphicsDropShadowEffect>
@@ -17,6 +16,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QVBoxLayout>
+#include <algorithm>
 
 QtTokenImportDialog::QtTokenImportDialog(QWidget* parent)
     : QDialog(parent),

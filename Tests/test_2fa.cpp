@@ -689,8 +689,8 @@ class TwoFactorAuthTests {
         // Password + current TOTP must restore the seed
         {
             std::string currentCode = Crypto::GenerateTOTP(secret);
-            auto response = Auth::RestoreFromSeed(testUsername, mnemonicText, "", testPassword,
-                                                  currentCode);
+            auto response =
+                Auth::RestoreFromSeed(testUsername, mnemonicText, "", testPassword, currentCode);
             bool passed = response.success();
             if (!passed) {
                 std::cerr << "Seed restore failed: " << response.message << std::endl;

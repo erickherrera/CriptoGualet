@@ -432,8 +432,7 @@ std::optional<CreateTransactionResponse> BlockCypherClient::CreateTransaction(
         // Ask BlockCypher for the serialized transactions corresponding to
         // each signing hash so the wallet can verify them locally instead of
         // trusting the provider's opaque hashes.
-        std::string response =
-            MakeRequest("txs/new?includeToSignTx=true", "POST", payload.dump());
+        std::string response = MakeRequest("txs/new?includeToSignTx=true", "POST", payload.dump());
         if (response.empty()) {
             return std::nullopt;
         }
@@ -516,8 +515,7 @@ std::optional<std::string> BlockCypherClient::SendSignedTransaction(
     const CreateTransactionResponse& signed_tx) {
     if (!signed_tx.errors.empty() || signed_tx.raw_tx_json.empty() ||
         signed_tx.raw_tx_json.size() > kMaxResponseBytes || signed_tx.tosign.empty() ||
-        signed_tx.signatures.empty() ||
-        signed_tx.tosign.size() != signed_tx.signatures.size() ||
+        signed_tx.signatures.empty() || signed_tx.tosign.size() != signed_tx.signatures.size() ||
         signed_tx.signatures.size() != signed_tx.pubkeys.size()) {
         return std::nullopt;
     }

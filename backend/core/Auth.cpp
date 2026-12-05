@@ -1058,7 +1058,9 @@ AuthResponse RestoreFromSeed(const std::string& username, const std::string& mne
     auto words = SplitWordsNormalized(mnemonicText);
     struct MnemonicWiper {
         std::vector<std::string>& words;
-        ~MnemonicWiper() { Crypto::SecureWipeMnemonic(words); }
+        ~MnemonicWiper() {
+            Crypto::SecureWipeMnemonic(words);
+        }
     } wordsWiper{words};
     if (!(words.size() == 12 || words.size() == 24 || words.size() == 15 || words.size() == 18 ||
           words.size() == 21)) {

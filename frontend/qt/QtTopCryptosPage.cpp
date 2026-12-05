@@ -445,7 +445,9 @@ QtTopCryptosPage::QtTopCryptosPage(QWidget* parent)
 
     // Register for visibility-aware theme updates (hidden page + cards defer work until shown)
     if (m_themeManager) {
-        m_themeManager->registerThemedWidget(this, [this]() { applyTheme(); });
+        m_themeManager->registerThemedWidget(this, [this]() {
+            applyTheme();
+        });
     }
 
     // Connect refresh timer (auto-refresh every 60 seconds)

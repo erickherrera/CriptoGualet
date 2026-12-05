@@ -427,7 +427,9 @@ void CriptoGualetQt::setupUI() {
                     setAutoDelete(true);
                 }
 
-                ~RegisterTask() override { Crypto::SecureWipeString(m_stdPassword); }
+                ~RegisterTask() override {
+                    Crypto::SecureWipeString(m_stdPassword);
+                }
 
                 void run() override {
                     std::vector<std::string> mnemonic;
@@ -441,7 +443,8 @@ void CriptoGualetQt::setupUI() {
                     // Report back to UI thread
                     QMetaObject::invokeMethod(
                         m_app,
-                        [app = m_app, response, message, mnemonic, username = m_username]() mutable {
+                        [app = m_app, response, message, mnemonic,
+                         username = m_username]() mutable {
                             auto mnemonicGuard = qScopeGuard([&mnemonic]() {
                                 Crypto::SecureWipeMnemonic(mnemonic);
                             });
@@ -504,102 +507,102 @@ void CriptoGualetQt::setupUI() {
             }
         });
 
-    connect(m_loginUI, &QtLoginUI::totpVerificationRequired,
-            [this](const QString& username, const QString& password, const QString& totpCode,
-                   const QString& preAuthToken) {
-                std::string stdUsername = username.toStdString();
-                std::string stdPassword = password.toStdString();
-                std::string stdTotpCode = totpCode.toStdString();
-                std::string stdPreAuthToken = preAuthToken.toStdString();
-                Crypto::SecureWipeGuard passwordGuard(
-                    stdPassword.empty() ? nullptr : stdPassword.data(), stdPassword.size());
-                Crypto::SecureWipeGuard totpGuard(stdTotpCode.empty() ? nullptr : stdTotpCode.data(),
-                                                  stdTotpCode.size());
-                Crypto::SecureWipeGuard preAuthGuard(
-                    stdPreAuthToken.empty() ? nullptr : stdPreAuthToken.data(),
-                    stdPreAuthToken.size());
+    connect(
+        m_loginUI, &QtLoginUI::totpVerificationRequired,
+        [this](const QString& username, const QString& password, const QString& totpCode,
+               const QString& preAuthToken) {
+            std::string stdUsername = username.toStdString();
+            std::string stdPassword = password.toStdString();
+            std::string stdTotpCode = totpCode.toStdString();
+            std::string stdPreAuthToken = preAuthToken.toStdString();
+            Crypto::SecureWipeGuard passwordGuard(
+                stdPassword.empty() ? nullptr : stdPassword.data(), stdPassword.size());
+            Crypto::SecureWipeGuard totpGuard(stdTotpCode.empty() ? nullptr : stdTotpCode.data(),
+                                              stdTotpCode.size());
+            Crypto::SecureWipeGuard preAuthGuard(
+                stdPreAuthToken.empty() ? nullptr : stdPreAuthToken.data(), stdPreAuthToken.size());
 
-                Auth::AuthResponse response = Auth::AuthManager::getInstance().VerifyTwoFactorCode(
-                    stdUsername, stdTotpCode, stdPreAuthToken);
-                QString message = QString::fromStdString(response.message);
+            Auth::AuthResponse response = Auth::AuthManager::getInstance().VerifyTwoFactorCode(
+                stdUsername, stdTotpCode, stdPreAuthToken);
+            QString message = QString::fromStdString(response.message);
 
-                if (response.success()) {
-                    {
-                        std::lock_guard<std::mutex> lock(g_usersMutex);
-                        g_currentUser = stdUsername;
-                    }
+            if (response.success()) {
+                {
+                    std::lock_guard<std::mutex> lock(g_usersMutex);
+                    g_currentUser = stdUsername;
+                }
 
-                    // Establish the session before any address-derived balance fetches.
-                    m_currentSessionId = QString::fromStdString(response.sessionId);
-                    m_walletUI->setSessionId(m_currentSessionId);
+                // Establish the session before any address-derived balance fetches.
+                m_currentSessionId = QString::fromStdString(response.sessionId);
+                m_walletUI->setSessionId(m_currentSessionId);
 
-                    // Get user ID from repository
-                    if (m_userRepository) {
-                        auto userResult = m_userRepository->getUserByUsername(stdUsername);
-                        if (userResult.success) {
-                            int userId = userResult.data.id;
-                            m_walletUI->setCurrentUserId(userId);
-                            if (m_settingsUI) {
-                                m_settingsUI->setCurrentUserId(userId);
-                            }
-                            applyBitcoinProviderSettings(userId);
+                // Get user ID from repository
+                if (m_userRepository) {
+                    auto userResult = m_userRepository->getUserByUsername(stdUsername);
+                    if (userResult.success) {
+                        int userId = userResult.data.id;
+                        m_walletUI->setCurrentUserId(userId);
+                        if (m_settingsUI) {
+                            m_settingsUI->setCurrentUserId(userId);
+                        }
+                        applyBitcoinProviderSettings(userId);
 
-                            // PHASE 1 FIX: Derive Ethereum address from seed
-                            if (m_walletRepository) {
-                                auto seedResult =
-                                    m_walletRepository->retrieveDecryptedSeed(userId, stdPassword);
-                                if (seedResult.success && !seedResult.data.empty()) {
-                                    auto mnemonicGuard = qScopeGuard([&seedResult]() {
-                                        Crypto::SecureWipeMnemonic(seedResult.data);
+                        // PHASE 1 FIX: Derive Ethereum address from seed
+                        if (m_walletRepository) {
+                            auto seedResult =
+                                m_walletRepository->retrieveDecryptedSeed(userId, stdPassword);
+                            if (seedResult.success && !seedResult.data.empty()) {
+                                auto mnemonicGuard = qScopeGuard([&seedResult]() {
+                                    Crypto::SecureWipeMnemonic(seedResult.data);
+                                });
+
+                                // Convert mnemonic to seed
+                                std::array<uint8_t, 64> seed{};
+                                Crypto::SecureWipeGuard seedGuard(seed.data(), seed.size());
+                                if (Crypto::BIP39_SeedFromMnemonic(seedResult.data, "", seed)) {
+                                    // Derive master key
+                                    Crypto::BIP32ExtendedKey masterKey;
+                                    auto masterKeyGuard = qScopeGuard([&masterKey]() {
+                                        Crypto::SecureWipeExtendedKey(masterKey);
                                     });
+                                    if (Crypto::BIP32_MasterKeyFromSeed(seed, masterKey)) {
+                                        // Derive Ethereum address
+                                        std::string ethAddress;
+                                        if (Crypto::BIP44_GetEthereumAddress(masterKey, 0, false, 0,
+                                                                             ethAddress)) {
+                                            m_walletUI->setEthereumAddress(
+                                                QString::fromStdString(ethAddress));
+                                        }
 
-                                    // Convert mnemonic to seed
-                                    std::array<uint8_t, 64> seed{};
-                                    Crypto::SecureWipeGuard seedGuard(seed.data(), seed.size());
-                                    if (Crypto::BIP39_SeedFromMnemonic(seedResult.data, "", seed)) {
-                                        // Derive master key
-                                        Crypto::BIP32ExtendedKey masterKey;
-                                        auto masterKeyGuard = qScopeGuard([&masterKey]() {
-                                            Crypto::SecureWipeExtendedKey(masterKey);
-                                        });
-                                        if (Crypto::BIP32_MasterKeyFromSeed(seed, masterKey)) {
-                                            // Derive Ethereum address
-                                            std::string ethAddress;
-                                            if (Crypto::BIP44_GetEthereumAddress(
-                                                    masterKey, 0, false, 0, ethAddress)) {
-                                                m_walletUI->setEthereumAddress(
-                                                    QString::fromStdString(ethAddress));
-                                            }
-
-                                            // Derive Litecoin address
-                                            std::string ltcAddress;
-                                            if (Crypto::DeriveChainAddress(
-                                                    masterKey, Crypto::ChainType::LITECOIN, 0,
-                                                    false, 0, ltcAddress)) {
-                                                m_walletUI->setLitecoinAddress(
-                                                    QString::fromStdString(ltcAddress));
-                                            }
+                                        // Derive Litecoin address
+                                        std::string ltcAddress;
+                                        if (Crypto::DeriveChainAddress(masterKey,
+                                                                       Crypto::ChainType::LITECOIN,
+                                                                       0, false, 0, ltcAddress)) {
+                                            m_walletUI->setLitecoinAddress(
+                                                QString::fromStdString(ltcAddress));
                                         }
                                     }
                                 }
                             }
                         }
                     }
-
-                    {
-                        std::lock_guard<std::mutex> lock(g_usersMutex);
-                        m_walletUI->setUserInfo(
-                            username, QString::fromStdString(g_users[stdUsername].walletAddress));
-                    }
-                    showWalletScreen(m_currentSessionId);
-                    statusBar()->showMessage("Login successful with 2FA", 3000);
-                } else {
-                    statusBar()->showMessage("TOTP verification failed", 3000);
                 }
 
-                // Send result back to login UI for visual feedback
-                m_loginUI->onLoginResult(response.success(), message, QString());
-            });
+                {
+                    std::lock_guard<std::mutex> lock(g_usersMutex);
+                    m_walletUI->setUserInfo(
+                        username, QString::fromStdString(g_users[stdUsername].walletAddress));
+                }
+                showWalletScreen(m_currentSessionId);
+                statusBar()->showMessage("Login successful with 2FA", 3000);
+            } else {
+                statusBar()->showMessage("TOTP verification failed", 3000);
+            }
+
+            // Send result back to login UI for visual feedback
+            m_loginUI->onLoginResult(response.success(), message, QString());
+        });
 
     connect(m_walletUI, &QtWalletUI::viewBalanceRequested, [this]() {
         std::string walletAddress;

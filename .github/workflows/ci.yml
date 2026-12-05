@@ -26,16 +26,21 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v4
       
-    - name: Install LLVM
+    - name: Install LLVM 20.1.8 (formatting)
       run: |
-        if (Get-Command clang-format -ErrorAction SilentlyContinue) {
-          Write-Host "✅ LLVM already available"
-        } else {
-          Write-Host "Installing LLVM..."
-          choco install llvm --no-progress
-          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+        choco upgrade llvm --version=20.1.8 --no-progress
+        if ($LASTEXITCODE -ne 0) {
+          choco install llvm --version=20.1.8 --no-progress
         }
-        clang-format --version
+        if ($LASTEXITCODE -ne 0) {
+          throw "Failed to install LLVM 20.1.8"
+        }
+        echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+        $formatVersion = (clang-format --version | Out-String).Trim()
+        Write-Host $formatVersion
+        if ($formatVersion -notmatch '20\.1\.8') {
+          throw "Expected clang-format 20.1.8, got: $formatVersion"
+        }
         
     - name: Check code formatting
       run: |
@@ -409,16 +414,21 @@ jobs:
         restore-keys: |
           vcpkg-${{ runner.os }}-
         
-    - name: Install LLVM
+    - name: Install LLVM 22.1.8 (static analysis)
       run: |
-        if (Get-Command clang-tidy -ErrorAction SilentlyContinue) {
-          Write-Host "✅ clang-tidy already available"
-        } else {
-          Write-Host "Installing LLVM..."
-          choco install llvm --no-progress
-          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+        choco upgrade llvm --version=22.1.8 --no-progress
+        if ($LASTEXITCODE -ne 0) {
+          choco install llvm --version=22.1.8 --no-progress
         }
-        clang-tidy --version
+        if ($LASTEXITCODE -ne 0) {
+          throw "Failed to install LLVM 22.1.8"
+        }
+        echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+        $tidyVersion = (clang-tidy --version | Out-String).Trim()
+        Write-Host $tidyVersion
+        if ($tidyVersion -notmatch '22\.1\.8') {
+          throw "Expected clang-tidy 22.1.8, got: $tidyVersion"
+        }
         
     - name: Run Static Analysis
       run: |

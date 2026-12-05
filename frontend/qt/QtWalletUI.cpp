@@ -140,7 +140,11 @@ QtWalletUI::QtWalletUI(QWidget* parent)
     // Register for visibility-aware theme updates (deferred while wallet page is hidden)
     if (m_themeManager) {
         m_themeManager->registerThemedWidget(
-            this, [this]() { onThemeChanged(); }, /*alreadyApplied=*/false);
+            this,
+            [this]() {
+                onThemeChanged();
+            },
+            /*alreadyApplied=*/false);
     }
 }
 
@@ -496,18 +500,17 @@ void QtWalletUI::onSendBitcoinClicked() {
                 });
 
         auto future = QtConcurrent::run(
-            [txData = std::move(txData), fromAddress = m_currentAddress,
-             userId = m_currentUserId, walletRepository = m_walletRepository, wallet = m_wallet,
+            [txData = std::move(txData), fromAddress = m_currentAddress, userId = m_currentUserId,
+             walletRepository = m_walletRepository, wallet = m_wallet,
              generation = m_sessionGeneration]() mutable -> SendOperationResult {
                 auto passwordGuard = qScopeGuard([&txData]() {
                     txData.password.fill(QChar('\0'));
                     txData.password.clear();
                 });
                 try {
-                    return sendRealTransaction(txData.recipientAddress, txData.amountSatoshis,
-                                               txData.estimatedFeeSatoshis, txData.password,
-                                               fromAddress, userId, walletRepository, wallet,
-                                               generation);
+                    return sendRealTransaction(
+                        txData.recipientAddress, txData.amountSatoshis, txData.estimatedFeeSatoshis,
+                        txData.password, fromAddress, userId, walletRepository, wallet, generation);
                 } catch (const std::exception& e) {
                     SendOperationResult result;
                     result.generation = generation;
@@ -580,66 +583,66 @@ void QtWalletUI::onSendLitecoinClicked() {
                     onSendOperationFinished(watcher, progressPointer);
                 });
 
-        auto future = QtConcurrent::run(
-            [txData = std::move(txData), fromAddress = m_litecoinAddress,
-             userId = m_currentUserId, walletRepository = m_walletRepository,
-             litecoinWallet = m_litecoinWallet,
-             generation = m_sessionGeneration]() mutable -> SendOperationResult {
-                SendOperationResult output;
-                output.generation = generation;
-                auto passwordGuard = qScopeGuard([&txData]() {
-                    txData.password.fill(QChar('\0'));
-                    txData.password.clear();
+        auto future = QtConcurrent::run([txData = std::move(txData),
+                                         fromAddress = m_litecoinAddress, userId = m_currentUserId,
+                                         walletRepository = m_walletRepository,
+                                         litecoinWallet = m_litecoinWallet,
+                                         generation =
+                                             m_sessionGeneration]() mutable -> SendOperationResult {
+            SendOperationResult output;
+            output.generation = generation;
+            auto passwordGuard = qScopeGuard([&txData]() {
+                txData.password.fill(QChar('\0'));
+                txData.password.clear();
+            });
+
+            try {
+                std::vector<uint8_t> privateKeyBytes = derivePrivateKeyForAddress(
+                    fromAddress, txData.password, walletRepository, userId);
+                auto privateKeyGuard = qScopeGuard([&privateKeyBytes]() {
+                    Crypto::SecureWipeVector(privateKeyBytes);
                 });
 
-                try {
-                    std::vector<uint8_t> privateKeyBytes = derivePrivateKeyForAddress(
-                        fromAddress, txData.password, walletRepository, userId);
-                    auto privateKeyGuard = qScopeGuard([&privateKeyBytes]() {
-                        Crypto::SecureWipeVector(privateKeyBytes);
-                    });
-
-                    std::map<std::string, std::vector<uint8_t>> privateKeysMap;
-                    auto privateKeysMapGuard = qScopeGuard([&privateKeysMap]() {
-                        for (auto& entry : privateKeysMap) {
-                            Crypto::SecureWipeVector(entry.second);
-                        }
-                        privateKeysMap.clear();
-                    });
-                    const std::string fromAddressStd = fromAddress.toStdString();
-                    privateKeysMap[fromAddressStd] = privateKeyBytes;
-
-                    const std::vector<std::string> fromAddresses = {fromAddressStd};
-                    const std::string toAddress = txData.recipientAddress.toStdString();
-                    auto result = litecoinWallet->SendFunds(
-                        fromAddresses, toAddress, txData.amountLitoshis, privateKeysMap,
-                        txData.estimatedFeeLitoshis);
-
-                    if (!result.success) {
-                        output.errorMessage = QString("Failed to send transaction:\n%1")
-                                                  .arg(QString::fromStdString(result.error_message));
-                        return output;
+                std::map<std::string, std::vector<uint8_t>> privateKeysMap;
+                auto privateKeysMapGuard = qScopeGuard([&privateKeysMap]() {
+                    for (auto& entry : privateKeysMap) {
+                        Crypto::SecureWipeVector(entry.second);
                     }
+                    privateKeysMap.clear();
+                });
+                const std::string fromAddressStd = fromAddress.toStdString();
+                privateKeysMap[fromAddressStd] = privateKeyBytes;
 
-                    output.success = true;
-                    output.successMessage =
-                        QString("Transaction sent successfully!\n\n"
-                                "Transaction Hash:\n%1\n\n"
-                                "Amount: %2 LTC\n"
-                                "Fee: %3 LTC\n\n"
-                                "You can track your transaction on a Litecoin block explorer.")
-                            .arg(QString::fromStdString(result.transaction_hash))
-                            .arg(litecoinWallet->ConvertLitoshisToLTC(txData.amountLitoshis), 0,
-                                 'f', 8)
-                            .arg(litecoinWallet->ConvertLitoshisToLTC(result.total_fees), 0, 'f',
-                                 8);
-                } catch (const std::exception& e) {
-                    output.errorMessage = QString("Failed to send transaction:\n%1").arg(e.what());
-                } catch (...) {
-                    output.errorMessage = "Failed to send transaction due to an unexpected error.";
+                const std::vector<std::string> fromAddresses = {fromAddressStd};
+                const std::string toAddress = txData.recipientAddress.toStdString();
+                auto result =
+                    litecoinWallet->SendFunds(fromAddresses, toAddress, txData.amountLitoshis,
+                                              privateKeysMap, txData.estimatedFeeLitoshis);
+
+                if (!result.success) {
+                    output.errorMessage = QString("Failed to send transaction:\n%1")
+                                              .arg(QString::fromStdString(result.error_message));
+                    return output;
                 }
-                return output;
-            });
+
+                output.success = true;
+                output.successMessage =
+                    QString(
+                        "Transaction sent successfully!\n\n"
+                        "Transaction Hash:\n%1\n\n"
+                        "Amount: %2 LTC\n"
+                        "Fee: %3 LTC\n\n"
+                        "You can track your transaction on a Litecoin block explorer.")
+                        .arg(QString::fromStdString(result.transaction_hash))
+                        .arg(litecoinWallet->ConvertLitoshisToLTC(txData.amountLitoshis), 0, 'f', 8)
+                        .arg(litecoinWallet->ConvertLitoshisToLTC(result.total_fees), 0, 'f', 8);
+            } catch (const std::exception& e) {
+                output.errorMessage = QString("Failed to send transaction:\n%1").arg(e.what());
+            } catch (...) {
+                output.errorMessage = "Failed to send transaction due to an unexpected error.";
+            }
+            return output;
+        });
         watcher->setFuture(future);
     }
 
@@ -783,16 +786,16 @@ void QtWalletUI::onSendEthereumClicked() {
                         }
 
                         output.success = true;
-                        const QString usdText =
-                            ethPrice > 0.0
-                                ? QString(" ($%1)")
-                                      .arg(QString::number(result.total_cost_eth * ethPrice, 'f', 2))
-                                : QString();
+                        const QString usdText = ethPrice > 0.0
+                                                    ? QString(" ($%1)").arg(QString::number(
+                                                          result.total_cost_eth * ethPrice, 'f', 2))
+                                                    : QString();
                         output.successMessage =
-                            QString("Transaction sent successfully!\n\n"
-                                    "Transaction Hash:\n%1\n\n"
-                                    "Total Cost: %2 ETH%3\n\n"
-                                    "You can track your transaction on Etherscan.")
+                            QString(
+                                "Transaction sent successfully!\n\n"
+                                "Transaction Hash:\n%1\n\n"
+                                "Total Cost: %2 ETH%3\n\n"
+                                "You can track your transaction on Etherscan.")
                                 .arg(QString::fromStdString(result.transaction_hash))
                                 .arg(QString::number(result.total_cost_eth, 'f', 8))
                                 .arg(usdText);
@@ -1007,82 +1010,82 @@ void QtWalletUI::onImportTokenClicked() {
 
     const std::uint64_t generation = m_sessionGeneration;
     auto* watcher = new QFutureWatcher<WalletAPI::ImportTokenResult>(this);
-    connect(watcher, &QFutureWatcher<WalletAPI::ImportTokenResult>::finished, this,
-            [this, watcher, tokenAddress, generation]() {
-                const WalletAPI::ImportTokenResult importResult = watcher->result();
-                watcher->deleteLater();
-                setLoadingState(false, "ETH");
-                if (m_importTokenButton) {
-                    m_importTokenButton->setEnabled(true);
-                    m_importTokenButton->setText("Import ERC20 Token");
-                }
-                if (generation != m_sessionGeneration) {
-                    return;
-                }
+    connect(
+        watcher, &QFutureWatcher<WalletAPI::ImportTokenResult>::finished, this,
+        [this, watcher, tokenAddress, generation]() {
+            const WalletAPI::ImportTokenResult importResult = watcher->result();
+            watcher->deleteLater();
+            setLoadingState(false, "ETH");
+            if (m_importTokenButton) {
+                m_importTokenButton->setEnabled(true);
+                m_importTokenButton->setText("Import ERC20 Token");
+            }
+            if (generation != m_sessionGeneration) {
+                return;
+            }
 
-                if (!importResult.success) {
-                    const QString errorMsg = QString::fromStdString(importResult.error_message);
-                    if (errorMsg.contains("already", Qt::CaseInsensitive)) {
-                        QMessageBox::information(this, "Token Already Imported",
-                                                 "This token is already in your wallet.");
-                    } else if (errorMsg.contains("invalid", Qt::CaseInsensitive) ||
-                               errorMsg.contains("not found", Qt::CaseInsensitive) ||
-                               errorMsg.contains("contract", Qt::CaseInsensitive)) {
-                        QMessageBox::warning(
-                            this, "Invalid Token",
-                            "The contract address does not appear to be a valid ERC20 token.\n\n"
-                            "Please verify the address and try again.");
-                    } else if (errorMsg.contains("network", Qt::CaseInsensitive) ||
-                               errorMsg.contains("connection", Qt::CaseInsensitive)) {
-                        QMessageBox::warning(this, "Network Error",
-                                             "Unable to connect to the Ethereum network.\n\n"
-                                             "Please check your internet connection and try again.");
-                    } else {
-                        QMessageBox::critical(this, "Import Failed",
-                                              QString("Failed to import token:\n\n%1").arg(errorMsg));
-                    }
-                    return;
+            if (!importResult.success) {
+                const QString errorMsg = QString::fromStdString(importResult.error_message);
+                if (errorMsg.contains("already", Qt::CaseInsensitive)) {
+                    QMessageBox::information(this, "Token Already Imported",
+                                             "This token is already in your wallet.");
+                } else if (errorMsg.contains("invalid", Qt::CaseInsensitive) ||
+                           errorMsg.contains("not found", Qt::CaseInsensitive) ||
+                           errorMsg.contains("contract", Qt::CaseInsensitive)) {
+                    QMessageBox::warning(
+                        this, "Invalid Token",
+                        "The contract address does not appear to be a valid ERC20 token.\n\n"
+                        "Please verify the address and try again.");
+                } else if (errorMsg.contains("network", Qt::CaseInsensitive) ||
+                           errorMsg.contains("connection", Qt::CaseInsensitive)) {
+                    QMessageBox::warning(this, "Network Error",
+                                         "Unable to connect to the Ethereum network.\n\n"
+                                         "Please check your internet connection and try again.");
+                } else {
+                    QMessageBox::critical(this, "Import Failed",
+                                          QString("Failed to import token:\n\n%1").arg(errorMsg));
                 }
+                return;
+            }
 
-                if (!importResult.token_info) {
-                    QMessageBox::critical(this, "Import Error",
-                                          "Token was imported but token information is unavailable.\n\n"
-                                          "Please try refreshing your token list.");
-                    return;
-                }
+            if (!importResult.token_info) {
+                QMessageBox::critical(this, "Import Error",
+                                      "Token was imported but token information is unavailable.\n\n"
+                                      "Please try refreshing your token list.");
+                return;
+            }
 
-                TokenCardData tokenData;
-                tokenData.contractAddress =
-                    QString::fromStdString(importResult.token_info->contract_address);
-                if (tokenData.contractAddress.isEmpty()) {
-                    tokenData.contractAddress = tokenAddress;
-                }
-                tokenData.name = QString::fromStdString(importResult.token_info->name);
-                tokenData.symbol = QString::fromStdString(importResult.token_info->symbol);
-                tokenData.decimals = importResult.token_info->decimals;
-                tokenData.balance = "Loading...";
-                tokenData.balanceUSD = "";
+            TokenCardData tokenData;
+            tokenData.contractAddress =
+                QString::fromStdString(importResult.token_info->contract_address);
+            if (tokenData.contractAddress.isEmpty()) {
+                tokenData.contractAddress = tokenAddress;
+            }
+            tokenData.name = QString::fromStdString(importResult.token_info->name);
+            tokenData.symbol = QString::fromStdString(importResult.token_info->symbol);
+            tokenData.decimals = importResult.token_info->decimals;
+            tokenData.balance = "Loading...";
+            tokenData.balanceUSD = "";
 
-                if (m_tokenListWidget) {
-                    m_tokenListWidget->addToken(tokenData);
-                }
+            if (m_tokenListWidget) {
+                m_tokenListWidget->addToken(tokenData);
+            }
 
-                QMessageBox::information(this, "Token Imported",
-                                         QString("%1 (%2) has been added to your wallet.\n\n"
-                                                 "Your token balance will be updated shortly.")
-                                             .arg(tokenData.name)
-                                             .arg(tokenData.symbol));
-                QTimer::singleShot(500, this, &QtWalletUI::updateTokenBalances);
-            });
+            QMessageBox::information(this, "Token Imported",
+                                     QString("%1 (%2) has been added to your wallet.\n\n"
+                                             "Your token balance will be updated shortly.")
+                                         .arg(tokenData.name)
+                                         .arg(tokenData.symbol));
+            QTimer::singleShot(500, this, &QtWalletUI::updateTokenBalances);
+        });
 
-    auto future = QtConcurrent::run(
-        [ethereumWallet = m_ethereumWallet, tokenRepository = m_tokenRepository, ethereumWalletId,
-         tokenAddress]() {
+    auto future =
+        QtConcurrent::run([ethereumWallet = m_ethereumWallet, tokenRepository = m_tokenRepository,
+                           ethereumWalletId, tokenAddress]() {
             WalletAPI::ImportTokenResult result{};
             try {
-                result = ethereumWallet->importERC20Token(ethereumWalletId,
-                                                          tokenAddress.toStdString(),
-                                                          *tokenRepository);
+                result = ethereumWallet->importERC20Token(
+                    ethereumWalletId, tokenAddress.toStdString(), *tokenRepository);
             } catch (const std::exception& e) {
                 result.success = false;
                 result.error_message =
@@ -1362,9 +1365,9 @@ void QtWalletUI::updateStyles() {
 
     // Application-level MainWindow styles are already set on QApplication by QtThemeManager;
     // avoid re-cascading the entire MainWindow stylesheet on this sub-page.
-    QtThemeManager::applyStyleSheetIfChanged(
-        this, QStringLiteral("QtWalletUI { background-color: %1; }")
-                  .arg(m_themeManager->backgroundColor().name()));
+    QtThemeManager::applyStyleSheetIfChanged(this,
+                                             QStringLiteral("QtWalletUI { background-color: %1; }")
+                                                 .arg(m_themeManager->backgroundColor().name()));
 
     (void)m_themeManager->surfaceColor().lightness();  // Suppress unused warning
 
@@ -2137,8 +2140,7 @@ void QtWalletUI::updateUSDBalance() {
         return;
     }
 
-    const double totalUsdBalance = btcBalance * m_currentBTCPrice +
-                                   ltcBalance * m_currentLTCPrice +
+    const double totalUsdBalance = btcBalance * m_currentBTCPrice + ltcBalance * m_currentLTCPrice +
                                    ethBalance * m_currentETHPrice + tokensUsdValue;
     m_balanceLabel->setText(QString("$%L1 USD").arg(totalUsdBalance, 0, 'f', 2));
 }
@@ -2548,11 +2550,12 @@ QtWalletUI::SendOperationResult QtWalletUI::sendRealTransaction(
 
     output.success = true;
     output.successMessage =
-        QString("Transaction broadcast successfully!\n\n"
-                "Transaction Hash:\n%1\n\n"
-                "Amount: %2 BTC\n"
-                "Fee: %3 BTC\n\n"
-                "The transaction will appear in your history once confirmed.")
+        QString(
+            "Transaction broadcast successfully!\n\n"
+            "Transaction Hash:\n%1\n\n"
+            "Amount: %2 BTC\n"
+            "Fee: %3 BTC\n\n"
+            "The transaction will appear in your history once confirmed.")
             .arg(QString::fromStdString(result.transaction_hash))
             .arg(static_cast<double>(amountSatoshis) / 100000000.0, 0, 'f', 8)
             .arg(static_cast<double>(result.total_fees) / 100000000.0, 0, 'f', 8);
@@ -2562,8 +2565,8 @@ QtWalletUI::SendOperationResult QtWalletUI::sendRealTransaction(
 }
 
 std::vector<uint8_t> QtWalletUI::derivePrivateKeyForAddress(
-    const QString& address, const QString& password,
-    Repository::WalletRepository* walletRepository, int userId) {
+    const QString& address, const QString& password, Repository::WalletRepository* walletRepository,
+    int userId) {
     if (!walletRepository || userId < 0) {
         throw std::runtime_error("Wallet repository not properly initialized");
     }
@@ -2799,12 +2802,11 @@ QString QtWalletUI::formatEthereumTransactionHistory(
             break;  // Show only first 5 transactions
 
         // Ethereum addresses are hexadecimal and may use different EIP-55 casing.
-        const bool received = QString::fromStdString(tx.to).compare(userAddressQString,
-                                                                    Qt::CaseInsensitive) == 0;
+        const bool received =
+            QString::fromStdString(tx.to).compare(userAddressQString, Qt::CaseInsensitive) == 0;
         QString type = received ? "Received" : "Sent";
-        QString typeColor = received
-                                ? m_themeManager->positiveColor().name()   // Green for received
-                                : m_themeManager->negativeColor().name();  // Red for sent
+        QString typeColor = received ? m_themeManager->positiveColor().name()  // Green for received
+                                     : m_themeManager->negativeColor().name();  // Red for sent
         QString statusIcon = tx.is_error ? "❌" : "✅";
         QString shortHash = QString::fromStdString(tx.hash).left(16) + "...";
 

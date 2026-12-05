@@ -136,8 +136,7 @@ std::optional<std::string> ParseUint256Decimal(const std::string& value) {
     }
 
     const size_t first_nonzero = value.find_first_not_of('0');
-    std::string normalized =
-        first_nonzero == std::string::npos ? "0" : value.substr(first_nonzero);
+    std::string normalized = first_nonzero == std::string::npos ? "0" : value.substr(first_nonzero);
     const size_t maxLength = sizeof(kMaxUint256) - 1;
     if (normalized.size() > maxLength ||
         (normalized.size() == maxLength && normalized.compare(kMaxUint256) > 0)) {
@@ -439,8 +438,7 @@ std::optional<GasPrice> EtherscanProvider::GetGasPrice() {
             if (!IsDecimalString(gasPrice.safe_gas_price, true) ||
                 !IsDecimalString(gasPrice.propose_gas_price, true) ||
                 !IsDecimalString(gasPrice.fast_gas_price, true) ||
-                gasPrice.safe_gas_price.size() > 32 ||
-                gasPrice.propose_gas_price.size() > 32 ||
+                gasPrice.safe_gas_price.size() > 32 || gasPrice.propose_gas_price.size() > 32 ||
                 gasPrice.fast_gas_price.size() > 32) {
                 return std::nullopt;
             }
@@ -693,8 +691,7 @@ std::optional<std::string> EthereumClient::CreateSignedTransaction(
                                gas_limit, chain_id) ||
         !IsCanonicalUint256(gas_price_wei) ||
         chain_id > ((std::numeric_limits<uint64_t>::max)() - 36) / 2 ||
-        (!normalized_data.empty() &&
-         !IsHexString(normalized_data, 1, kMaxRawTransactionBytes))) {
+        (!normalized_data.empty() && !IsHexString(normalized_data, 1, kMaxRawTransactionBytes))) {
         return std::nullopt;
     }
 
@@ -765,8 +762,7 @@ std::optional<std::string> EthereumClient::CreateEIP1559Transaction(
         !IsCanonicalUint256(max_fee_per_gas_wei) ||
         !IsCanonicalUint256(max_priority_fee_per_gas_wei) ||
         !DecimalLessOrEqual(max_priority_fee_per_gas_wei, max_fee_per_gas_wei) ||
-        (!normalized_data.empty() &&
-         !IsHexString(normalized_data, 1, kMaxRawTransactionBytes))) {
+        (!normalized_data.empty() && !IsHexString(normalized_data, 1, kMaxRawTransactionBytes))) {
         return std::nullopt;
     }
 
@@ -834,8 +830,8 @@ std::optional<std::string> EthereumClient::EncodeERC20TransferData(
 std::optional<std::string> EthereumClient::CreateERC20TransferTransaction(
     const std::string& from_address, const std::string& contract_address,
     const std::string& recipient_address, const std::string& amount_raw,
-    const std::string& gas_price_wei, uint64_t gas_limit,
-    const std::string& private_key_hex, uint64_t chain_id) {
+    const std::string& gas_price_wei, uint64_t gas_limit, const std::string& private_key_hex,
+    uint64_t chain_id) {
     if (!IsValidEthereumAddress(contract_address) || IsZeroAddress(contract_address) ||
         amount_raw == "0") {
         return std::nullopt;
@@ -852,9 +848,8 @@ std::optional<std::string> EthereumClient::CreateERC20TransferTransaction(
 std::optional<std::string> EthereumClient::CreateEIP1559ERC20TransferTransaction(
     const std::string& from_address, const std::string& contract_address,
     const std::string& recipient_address, const std::string& amount_raw,
-    const std::string& max_fee_per_gas_wei,
-    const std::string& max_priority_fee_per_gas_wei, uint64_t gas_limit,
-    const std::string& private_key_hex, uint64_t chain_id) {
+    const std::string& max_fee_per_gas_wei, const std::string& max_priority_fee_per_gas_wei,
+    uint64_t gas_limit, const std::string& private_key_hex, uint64_t chain_id) {
     if (!IsValidEthereumAddress(contract_address) || IsZeroAddress(contract_address) ||
         amount_raw == "0") {
         return std::nullopt;

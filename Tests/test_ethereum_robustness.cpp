@@ -571,14 +571,15 @@ void testERC20TransferEncoding() {
                 "ERC20 transfer data must contain two ABI words");
 
     TEST_ASSERT(!EthereumService::EthereumClient::EncodeERC20TransferData(
-                     "0x0000000000000000000000000000000000000000", "1"),
+                    "0x0000000000000000000000000000000000000000", "1"),
                 "Reject zero-address ERC20 recipient");
     TEST_ASSERT(!EthereumService::EthereumClient::EncodeERC20TransferData(recipient, "0"),
                 "Reject zero ERC20 amount");
     TEST_ASSERT(!EthereumService::EthereumClient::EncodeERC20TransferData(recipient, "01"),
                 "Reject non-canonical ERC20 amount");
-    TEST_ASSERT(!EthereumService::EthereumClient::EncodeERC20TransferData(recipient, "not-a-number"),
-                "Reject non-numeric ERC20 amount");
+    TEST_ASSERT(
+        !EthereumService::EthereumClient::EncodeERC20TransferData(recipient, "not-a-number"),
+        "Reject non-numeric ERC20 amount");
 
     EthereumService::EthereumClient client("mainnet");
     TEST_ASSERT(!client.IsValidAddress("0x71C7656EC7ab88b098defB751B7401B5f6d8976f"),

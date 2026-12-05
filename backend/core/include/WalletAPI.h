@@ -140,9 +140,8 @@ class EthereumWallet {
 
     // ERC20 transfer. amount_raw is in the token's smallest unit.
     EthereumSendResult SendToken(const std::string& from_address,
-                                 const std::string& contract_address,
-                                 const std::string& to_address, const std::string& amount_raw,
-                                 const std::string& private_key_hex,
+                                 const std::string& contract_address, const std::string& to_address,
+                                 const std::string& amount_raw, const std::string& private_key_hex,
                                  const std::string& gas_price_gwei = "",
                                  uint64_t gas_limit = 100000);
 
