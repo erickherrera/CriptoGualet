@@ -470,12 +470,15 @@ jobs:
           $output = clang-tidy $file.FullName -p $workspace/build --config-file $workspace/.clang-tidy --quiet -- -std=c++20 $includes 2>&1 | 
                     Where-Object { $_ -notmatch 'vcpkg_installed' -and $_ -notmatch 'include[/\\]cpr' }
           
-          $fileErrors = ($output | Select-String -Pattern "error:").Count
+          # Count only actual compiler diagnostics (file:line:column: error:), not
+          # source excerpts such as nlohmann::json's parse_error::create().
+          $diagnosticPattern = ':\d+:\d+: error:'
+          $fileErrors = ($output | Select-String -Pattern $diagnosticPattern).Count
           $errorCount += $fileErrors
           if ($fileErrors -gt 0) {
             $hasErrors = $true
             Write-Host "❌ Found $fileErrors error(s) in $file" -ForegroundColor Red
-            $output | Select-String -Pattern "error:" | ForEach-Object { Write-Host $_ -ForegroundColor Red }
+            $output | Select-String -Pattern $diagnosticPattern | ForEach-Object { Write-Host $_ -ForegroundColor Red }
           }
         }
         
