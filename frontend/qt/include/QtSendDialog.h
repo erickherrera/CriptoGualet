@@ -31,7 +31,7 @@ class QtSendDialog : public QDialog {
     /**
      * @brief Blockchain type enumeration
      */
-    enum class ChainType { BITCOIN, LITECOIN, ETHEREUM };
+    enum class ChainType { BITCOIN, LITECOIN, ETHEREUM, LINK };
 
     /**
      * @brief Transaction data structure
@@ -57,6 +57,13 @@ class QtSendDialog : public QDialog {
         uint64_t gasLimit;
         QString totalCostWei;
         double totalCostETH;
+
+        // ERC-20 token fields (LINK)
+        double amountToken = 0.0;
+        QString tokenAmountRaw;
+        QString tokenContractAddress;
+        QString tokenSymbol;
+        int tokenDecimals = 18;
 
         QString password;  // User password for signing
     };
@@ -160,5 +167,6 @@ class QtSendDialog : public QDialog {
     QString m_proposeGasPrice;
     QString m_fastGasPrice;
     uint64_t m_gasLimit;
-    static constexpr uint64_t DEFAULT_GAS_LIMIT = 21000;  // Standard ETH transfer
+    static constexpr uint64_t DEFAULT_GAS_LIMIT = 21000;        // Standard ETH transfer
+    static constexpr uint64_t DEFAULT_ERC20_GAS_LIMIT = 100000;  // ERC-20 token transfer
 };

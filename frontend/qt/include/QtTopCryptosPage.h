@@ -1,8 +1,6 @@
 #pragma once
 
 #include "../../../backend/blockchain/include/PriceService.h"
-#include <QTimer>
-#include <QComboBox>
 #include <QDateTime>
 #include <QFrame>
 #include <QFutureWatcher>
@@ -11,15 +9,21 @@
 #include <QLineEdit>
 #include <QMap>
 #include <QNetworkAccessManager>
+#include <QPixmap>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
+#include <QStringList>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <memory>
 
 class QtThemeManager;
+class QButtonGroup;
+class QNetworkReply;
 
 // Card widget for displaying individual cryptocurrency data
 class QtCryptoCard : public QFrame {
@@ -38,7 +42,10 @@ class QtCryptoCard : public QFrame {
     void setupUI();
     QString formatPrice(double price);
     QString formatMarketCap(double marketCap);
-    QString getCryptoIconUrl(const QString& symbol);
+    QString getCryptoIconUrl(const QString& symbol) const;
+    QStringList buildIconUrlCandidates() const;
+    void startIconDownload(const QString& url);
+    void applyIconPixmap(const QPixmap& pixmap);
     void setFallbackIcon();
 
     QLabel* m_iconLabel;
@@ -52,7 +59,14 @@ class QtCryptoCard : public QFrame {
     QNetworkAccessManager* m_networkManager;
     QString m_currentSymbol;
     QString m_currentImageUrl;
+    QStringList m_iconCandidates;
+    QString m_pendingIconUrl;
+    quint64 m_nextIconRequestId;
+    quint64 m_pendingIconRequestId;
+    QPointer<QNetworkReply> m_activeIconReply;
+    int m_iconCandidateIndex;
     bool m_iconLoaded;
+    bool m_iconDownloadInFlight;
 
   private slots:
     void onIconDownloaded(QNetworkReply* reply);
@@ -87,7 +101,8 @@ class QtTopCryptosPage : public QWidget {
     void setupUI();
     void createHeader();
     void createSearchBar();
-    void createSortDropdown();
+    void createSortButtons();
+    void setSortButtonsEnabled(bool enabled);
     void createCryptoCards();
     void fetchTopCryptos();
     void updateCards();
@@ -120,7 +135,9 @@ class QtTopCryptosPage : public QWidget {
     // Search and filter controls
     QLineEdit* m_searchBox;
     QPushButton* m_clearSearchButton;
-    QComboBox* m_sortDropdown;
+    QWidget* m_sortButtonsContainer;
+    QButtonGroup* m_sortButtonGroup;
+    QVector<QPushButton*> m_sortButtons;
     QLabel* m_resultCounterLabel;
 
     // Crypto cards

@@ -28,6 +28,8 @@ QtReceiveDialog::QtReceiveDialog(ChainType chainType, const QString& address, QW
         setWindowTitle("Receive Bitcoin");
     } else if (m_chainType == ChainType::LITECOIN) {
         setWindowTitle("Receive Litecoin");
+    } else if (m_chainType == ChainType::LINK) {
+        setWindowTitle("Receive Chainlink (LINK)");
     } else {
         setWindowTitle("Receive Ethereum");
     }
@@ -75,9 +77,12 @@ void QtReceiveDialog::setupUI() {
 
     const bool isBitcoin = (m_chainType == ChainType::BITCOIN);
     const bool isLitecoin = (m_chainType == ChainType::LITECOIN);
+    const bool isLink = (m_chainType == ChainType::LINK);
     const bool isBitcoinLike = isBitcoin || isLitecoin;
-    const QString coinSymbol = isBitcoin ? "BTC" : (isLitecoin ? "LTC" : "ETH");
-    const QString coinName = isBitcoin ? "Bitcoin" : (isLitecoin ? "Litecoin" : "Ethereum");
+    const QString coinSymbol =
+        isBitcoin ? "BTC" : (isLitecoin ? "LTC" : (isLink ? "LINK" : "ETH"));
+    const QString coinName =
+        isBitcoin ? "Bitcoin" : (isLitecoin ? "Litecoin" : (isLink ? "Chainlink" : "Ethereum"));
 
     // === Title Section ===
     m_titleLabel = new QLabel(QString("Receive %1").arg(coinName));
@@ -88,8 +93,12 @@ void QtReceiveDialog::setupUI() {
     m_titleLabel->setFont(titleFont);
     m_contentLayout->addWidget(m_titleLabel);
 
-    m_subtitleLabel = new QLabel("Share this address to receive payments");
+    m_subtitleLabel = new QLabel(
+        isLink ? "Share this address to receive LINK (ERC-20). "
+                 "Only send LINK on the Ethereum network."
+               : "Share this address to receive payments");
     m_subtitleLabel->setAlignment(Qt::AlignCenter);
+    m_subtitleLabel->setWordWrap(true);
     m_subtitleLabel->setStyleSheet(
         QString("color: %1; font-size: 12px;").arg(m_themeManager->dimmedTextColor().name()));
     m_contentLayout->addWidget(m_subtitleLabel);
@@ -120,7 +129,7 @@ void QtReceiveDialog::setupUI() {
     QGroupBox* addressGroup = new QGroupBox("Address");
     QVBoxLayout* addressLayout = new QVBoxLayout(addressGroup);
 
-    m_addressLabel = new QLabel(QString("%1 Address:").arg(coinName));
+    m_addressLabel = new QLabel("Address:");
     addressLayout->addWidget(m_addressLabel);
 
     QHBoxLayout* addressInputLayout = new QHBoxLayout();
@@ -140,7 +149,7 @@ void QtReceiveDialog::setupUI() {
     m_contentLayout->addWidget(addressGroup);
 
     // === Optional Amount Section ===
-    QGroupBox* amountGroup = new QGroupBox("Payment Request (Optional)");
+    QGroupBox* amountGroup = new QGroupBox("Payment Request (Optional)", m_scrollContent);
     QVBoxLayout* amountLayout = new QVBoxLayout(amountGroup);
 
     m_includeAmountCheckbox = new QCheckBox("Include amount in QR code");
@@ -170,7 +179,10 @@ void QtReceiveDialog::setupUI() {
     m_amountNote->setEnabled(false);
     amountLayout->addWidget(m_amountNote);
 
-    m_contentLayout->addWidget(amountGroup);
+    // There is no standard LINK payment URI, so the amount section is omitted.
+    if (!isLink) {
+        m_contentLayout->addWidget(amountGroup);
+    }
 
     m_scrollArea->setWidget(m_scrollContent);
     m_mainLayout->addWidget(m_scrollArea);
@@ -478,6 +490,9 @@ QString QtReceiveDialog::getPaymentURI() const {
     } else if (m_chainType == ChainType::LITECOIN) {
         // Litecoin URI: litecoin:address?amount=value
         return QString("litecoin:%1?amount=%2").arg(m_address).arg(formatCrypto(m_requestAmount));
+    } else if (m_chainType == ChainType::LINK) {
+        // LINK uses a plain address; there is no standard LINK URI.
+        return m_address;
     } else {
         // Ethereum URI: ethereum:address?value=value_in_wei
         // Convert ETH to Wei (1 ETH = 10^18 Wei)
@@ -488,7 +503,8 @@ QString QtReceiveDialog::getPaymentURI() const {
 }
 
 QString QtReceiveDialog::formatCrypto(double amount) const {
-    if (m_chainType == ChainType::BITCOIN || m_chainType == ChainType::LITECOIN) {
+    if (m_chainType == ChainType::BITCOIN || m_chainType == ChainType::LITECOIN ||
+        m_chainType == ChainType::LINK) {
         return QString::number(amount, 'f', 8);
     } else {
         // For Ethereum, use up to 18 decimals but remove trailing zeros

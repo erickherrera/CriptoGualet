@@ -40,6 +40,19 @@
 #include <QVBoxLayout>
 #include <algorithm>
 
+namespace {
+
+constexpr const char* kLinkContractAddress = "0x514910771AF9Ca656af840dff83E8264EcF986CA";
+constexpr const char* kLinkSymbol = "LINK";
+constexpr int kLinkDecimals = 18;
+
+bool isLinkContract(const QString& contractAddress) {
+    return contractAddress.compare(QString::fromLatin1(kLinkContractAddress),
+                                   Qt::CaseInsensitive) == 0;
+}
+
+}  // namespace
+
 QtWalletUI::QtWalletUI(QWidget* parent)
     : QWidget(parent),
       m_themeManager(nullptr),
@@ -332,6 +345,22 @@ void QtWalletUI::createActionButtons() {
                 &QtWalletUI::onReceiveEthereumClicked);
 
         m_contentLayout->addWidget(m_ethereumWalletCard);
+    }
+
+    if (m_ethereumWalletCard && !m_linkWalletCard) {
+        m_linkWalletCard = new QtExpandableWalletCard(m_themeManager, m_scrollContent);
+        m_linkWalletCard->setCryptocurrency("Chainlink", "LINK", "⬡");
+        m_linkWalletCard->setBalance("0.00000000 LINK");
+        m_linkWalletCard->setTransactionHistory(
+            "No transactions yet.<br><br>LINK is an ERC20 token on Ethereum. "
+            "You need ETH in your wallet to pay for gas fees.");
+
+        connect(m_linkWalletCard, &QtExpandableWalletCard::sendRequested, this,
+                &QtWalletUI::onSendLINKClicked);
+        connect(m_linkWalletCard, &QtExpandableWalletCard::receiveRequested, this,
+                &QtWalletUI::onReceiveLINKClicked);
+
+        m_contentLayout->addWidget(m_linkWalletCard);
     }
 
     if (m_ethereumWalletCard && !m_importTokenButton) {
@@ -946,6 +975,106 @@ void QtWalletUI::onReceiveDAIClicked() {
     dialog.exec();
 }
 
+void QtWalletUI::onReceiveLINKClicked() {
+    if (m_ethereumAddress.isEmpty()) {
+        QMessageBox::warning(this, "No Ethereum Address",
+                             "Ethereum address not available. LINK uses the same address as "
+                             "Ethereum.\n\n"
+                             "Please ensure your Ethereum wallet is set up correctly.");
+        return;
+    }
+
+    // LINK is an ERC-20 token and therefore uses the Ethereum receive address.
+    QtReceiveDialog dialog(QtReceiveDialog::ChainType::LINK, m_ethereumAddress, this);
+    dialog.exec();
+}
+
+void QtWalletUI::onSendLINKClicked() {
+    if (m_sendInProgress) {
+        return;
+    }
+    if (!m_ethereumWallet || m_ethereumAddress.isEmpty()) {
+        QMessageBox::warning(this, "Ethereum Wallet Not Available",
+                             "Ethereum wallet is not initialized. LINK is an ERC20 token on "
+                             "Ethereum, so the Ethereum wallet must be available.");
+        return;
+    }
+
+    QtSendDialog dialog(QtSendDialog::ChainType::LINK, m_realBalanceLINK, m_currentLINKPrice, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    auto txDataOpt = dialog.getTransactionData();
+    if (!txDataOpt.has_value()) {
+        return;
+    }
+
+    auto txData = txDataOpt.value();
+    auto txDataOptGuard = qScopeGuard([&txDataOpt]() {
+        if (txDataOpt.has_value()) {
+            txDataOpt->password.fill(QChar('\0'));
+            txDataOpt->password.clear();
+        }
+    });
+    auto passwordGuard = qScopeGuard([&txData]() {
+        txData.password.fill(QChar('\0'));
+        txData.password.clear();
+    });
+
+    if (txData.tokenAmountRaw.isEmpty() || !isLinkContract(txData.tokenContractAddress)) {
+        QMessageBox::critical(this, "Invalid LINK Transaction",
+                              "The LINK amount or contract address is invalid. Please try again.");
+        return;
+    }
+
+    m_sendInProgress = true;
+    auto* progressBox = new QMessageBox(this);
+    progressBox->setAttribute(Qt::WA_DeleteOnClose);
+    progressBox->setWindowTitle("Sending LINK Transaction");
+    progressBox->setText("Broadcasting LINK transaction to the Ethereum network...\nPlease wait.");
+    progressBox->setStandardButtons(QMessageBox::NoButton);
+    progressBox->setModal(true);
+    progressBox->show();
+
+    QPointer<QMessageBox> progressPointer(progressBox);
+    auto* watcher = new QFutureWatcher<SendOperationResult>(this);
+    connect(watcher, &QFutureWatcher<SendOperationResult>::finished, this,
+            [this, watcher, progressPointer]() {
+                onSendOperationFinished(watcher, progressPointer);
+            });
+
+    auto future = QtConcurrent::run(
+        [txData = std::move(txData), fromAddress = m_ethereumAddress, userId = m_currentUserId,
+         walletRepository = m_walletRepository, ethereumWallet = m_ethereumWallet,
+         generation = m_sessionGeneration]() mutable -> SendOperationResult {
+            SendOperationResult output;
+            output.generation = generation;
+
+            auto passwordGuard = qScopeGuard([&txData]() {
+                txData.password.fill(QChar('\0'));
+                txData.password.clear();
+            });
+
+            try {
+                const QString displayAmount = QString::number(txData.amountToken, 'f', 8);
+                return sendRealTokenTransaction(
+                    txData.recipientAddress, txData.tokenContractAddress, txData.tokenAmountRaw,
+                    txData.gasPriceGwei, txData.gasLimit, txData.password, fromAddress, userId,
+                    walletRepository, ethereumWallet, QString::fromLatin1(kLinkSymbol),
+                    displayAmount, generation);
+            } catch (const std::exception& e) {
+                output.errorMessage =
+                    QString("Failed to send LINK transaction:\n%1").arg(e.what());
+            } catch (...) {
+                output.errorMessage =
+                    "Failed to send LINK transaction due to an unexpected error.";
+            }
+            return output;
+        });
+    watcher->setFuture(future);
+}
+
 void QtWalletUI::onImportTokenClicked() {
     // Validate prerequisites with comprehensive checks
     if (!m_ethereumWallet) {
@@ -998,6 +1127,14 @@ void QtWalletUI::onImportTokenClicked() {
                              "The contract address format is invalid.\n\n"
                              "Please enter a valid Ethereum address (42 characters "
                              "starting with 0x).");
+        return;
+    }
+
+    if (isLinkContract(tokenAddress)) {
+        QMessageBox::information(
+            this, "LINK Already Supported",
+            "Chainlink (LINK) is already available as a built-in wallet card and does not need "
+            "to be imported.");
         return;
     }
 
@@ -1159,6 +1296,11 @@ void QtWalletUI::loadImportedTokens() {
 
     // Add each token to the list widget
     for (const auto& token : tokensResult.data) {
+        // LINK has a dedicated built-in wallet card.
+        if (isLinkContract(QString::fromStdString(token.contract_address))) {
+            continue;
+        }
+
         TokenCardData tokenData;
         tokenData.contractAddress = QString::fromStdString(token.contract_address);
         tokenData.name = QString::fromStdString(token.name);
@@ -1228,6 +1370,10 @@ void QtWalletUI::updateTokenBalances() {
                 }
 
                 for (const auto& token : tokensResult.data) {
+                    if (isLinkContract(QString::fromStdString(token.contract_address))) {
+                        continue;
+                    }
+
                     TokenBalanceUpdate update;
                     update.contractAddress = token.contract_address;
 
@@ -1612,17 +1758,17 @@ void QtWalletUI::updateStyles() {
 
     // Stablecoin section header styling
     if (m_stablecoinSectionHeader) {
-        QString sectionHeaderStyle = QString(R"(
+        const QString sectionHeaderStyle = QString(R"(
             QLabel#sectionHeader {
                 color: %1;
                 font-size: 18px;
                 font-weight: 700;
                 background-color: transparent;
-                padding: 16px 0 8px 0;opencode
+                padding: 16px 0 8px 0;
                 margin-top: 16px;
             }
         )")
-                                         .arg(m_themeManager->textColor().name());
+                                               .arg(m_themeManager->textColor().name());
         m_stablecoinSectionHeader->setStyleSheet(sectionHeaderStyle);
 
         QFont sectionFont = m_themeManager->titleFont();
@@ -2093,6 +2239,10 @@ void QtWalletUI::fetchAllPrices() {
                 result.ethPrice = ethData->usd_price;
             }
 
+            if (auto linkData = fetcher.GetCryptoPrice("link"); linkData.has_value()) {
+                result.linkPrice = linkData->usd_price;
+            }
+
             return result;
         } catch (const std::exception& e) {
             qDebug() << "Exception in fetchPrices:" << e.what();
@@ -2122,6 +2272,7 @@ void QtWalletUI::updateUSDBalance() {
     double btcBalance = 0.0;
     double ltcBalance = 0.0;
     double ethBalance = 0.0;
+    double linkBalance = 0.0;
     double tokensUsdValue = 0.0;
 
     // Use real balance if not in mock mode
@@ -2129,19 +2280,22 @@ void QtWalletUI::updateUSDBalance() {
         btcBalance = m_realBalanceBTC;
         ltcBalance = m_realBalanceLTC;
         ethBalance = m_realBalanceETH;
+        linkBalance = m_realBalanceLINK;
         tokensUsdValue = m_cachedTokenUsdValue;
     }
 
     // Never present a valuation based on invented fallback prices.
     if ((btcBalance > 0.0 && m_currentBTCPrice <= 0.0) ||
         (ltcBalance > 0.0 && m_currentLTCPrice <= 0.0) ||
-        (ethBalance > 0.0 && m_currentETHPrice <= 0.0)) {
+        (ethBalance > 0.0 && m_currentETHPrice <= 0.0) ||
+        (linkBalance > 0.0 && m_currentLINKPrice <= 0.0)) {
         m_balanceLabel->setText("USD price unavailable");
         return;
     }
 
     const double totalUsdBalance = btcBalance * m_currentBTCPrice + ltcBalance * m_currentLTCPrice +
-                                   ethBalance * m_currentETHPrice + tokensUsdValue;
+                                   ethBalance * m_currentETHPrice +
+                                   linkBalance * m_currentLINKPrice + tokensUsdValue;
     m_balanceLabel->setText(QString("$%L1 USD").arg(totalUsdBalance, 0, 'f', 2));
 }
 
@@ -2164,6 +2318,9 @@ void QtWalletUI::onPriceFetchFinished() {
     }
     if (result.ethPrice > 0.0) {
         m_currentETHPrice = result.ethPrice;
+    }
+    if (result.linkPrice > 0.0) {
+        m_currentLINKPrice = result.linkPrice;
     }
 
     updateUSDBalance();
@@ -2292,6 +2449,22 @@ void QtWalletUI::fetchRealBalance() {
                         "Failed to fetch Ethereum balance: " + std::string(e.what());
                 }
             }
+
+            // LINK is a built-in ERC-20 wallet, independent of imported tokens.
+            try {
+                auto linkBalanceOpt =
+                    ethereumWallet->GetTokenBalance(ethereumAddress, kLinkContractAddress);
+                if (linkBalanceOpt.has_value()) {
+                    const double rawBalance = std::stod(linkBalanceOpt.value());
+                    result.linkBalance = rawBalance / std::pow(10.0, kLinkDecimals);
+                    result.linkSuccess = true;
+                }
+            } catch (const std::exception& e) {
+                if (result.errorMessage.empty()) {
+                    result.errorMessage =
+                        "Failed to fetch LINK balance: " + std::string(e.what());
+                }
+            }
         }
 
         if (tokenRepository && ethereumWallet && !ethereumAddress.empty() &&
@@ -2301,6 +2474,11 @@ void QtWalletUI::fetchRealBalance() {
                 PriceService::PriceFetcher priceFetcher;
 
                 for (const auto& token : tokensResult.data) {
+                    // LINK is rendered by its dedicated built-in card.
+                    if (isLinkContract(QString::fromStdString(token.contract_address))) {
+                        continue;
+                    }
+
                     auto balanceOpt =
                         ethereumWallet->GetTokenBalance(ethereumAddress, token.contract_address);
                     if (!balanceOpt.has_value()) {
@@ -2412,6 +2590,13 @@ void QtWalletUI::onBalanceFetchFinished() {
             m_ethereumWalletCard->setBalance(QString("%1 ETH").arg(m_realBalanceETH, 0, 'f', 8));
             m_ethereumWalletCard->setTransactionHistory(formatEthereumTransactionHistory(
                 result.ethTransactions, m_ethereumAddress.toStdString()));
+        }
+    }
+
+    if (result.linkSuccess) {
+        m_realBalanceLINK = result.linkBalance;
+        if (m_linkWalletCard) {
+            m_linkWalletCard->setBalance(QString("%1 LINK").arg(m_realBalanceLINK, 0, 'f', 8));
         }
     }
 
@@ -2561,6 +2746,66 @@ QtWalletUI::SendOperationResult QtWalletUI::sendRealTransaction(
             .arg(static_cast<double>(result.total_fees) / 100000000.0, 0, 'f', 8);
 
     // Sensitive material is wiped by the RAII guards above on every path.
+    return output;
+}
+
+QtWalletUI::SendOperationResult QtWalletUI::sendRealTokenTransaction(
+    const QString& recipientAddress, const QString& contractAddress, const QString& amountRaw,
+    const QString& gasPriceGwei, uint64_t gasLimit, const QString& password,
+    const QString& fromAddress, int userId, Repository::WalletRepository* walletRepository,
+    WalletAPI::EthereumWallet* wallet, const QString& tokenSymbol, const QString& displayAmount,
+    std::uint64_t generation) {
+    SendOperationResult output;
+    output.generation = generation;
+
+    if (!wallet || !walletRepository || userId < 0) {
+        throw std::runtime_error("Wallet or repositories not properly initialized");
+    }
+    if (amountRaw.isEmpty() || contractAddress.isEmpty()) {
+        throw std::runtime_error("Invalid token amount or contract address");
+    }
+
+    std::string passwordStd = password.toStdString();
+    Crypto::SecureWipeGuard passwordGuard(passwordStd.empty() ? nullptr : passwordStd.data(),
+                                          passwordStd.size());
+
+    std::vector<uint8_t> privateKeyBytes = derivePrivateKeyForAddress(
+        fromAddress, password, walletRepository, userId);
+    auto privateKeyGuard = qScopeGuard([&privateKeyBytes]() {
+        Crypto::SecureWipeVector(privateKeyBytes);
+    });
+
+    QString privateKeyHex;
+    auto privateKeyHexGuard = qScopeGuard([&privateKeyHex]() {
+        privateKeyHex.fill(QChar('\0'));
+        privateKeyHex.clear();
+    });
+    for (uint8_t byte : privateKeyBytes) {
+        privateKeyHex += QString("%1").arg(byte, 2, 16, QChar('0'));
+    }
+
+    std::string privateKeyStd = privateKeyHex.toStdString();
+    Crypto::SecureWipeGuard privateKeyStdGuard(privateKeyStd.data(), privateKeyStd.size());
+
+    auto result = wallet->SendToken(fromAddress.toStdString(), contractAddress.toStdString(),
+                                    recipientAddress.toStdString(), amountRaw.toStdString(),
+                                    privateKeyStd, gasPriceGwei.toStdString(), gasLimit);
+    if (!result.success) {
+        throw std::runtime_error("Transaction failed: " + result.error_message);
+    }
+
+    output.success = true;
+    output.successMessage =
+        QString(
+            "Transaction sent successfully!\n\n"
+            "Transaction Hash:\n%1\n\n"
+            "Amount: %2 %3\n"
+            "Gas Fee: %4 ETH\n\n"
+            "You can track this transaction on Etherscan.")
+            .arg(QString::fromStdString(result.transaction_hash))
+            .arg(displayAmount)
+            .arg(tokenSymbol)
+            .arg(QString::number(result.total_cost_eth, 'f', 8));
     return output;
 }
 
@@ -2854,6 +3099,7 @@ void QtWalletUI::clearSessionData() {
     m_realBalanceBTC = 0.0;
     m_realBalanceLTC = 0.0;
     m_realBalanceETH = 0.0;
+    m_realBalanceLINK = 0.0;
     m_cachedTokenUsdValue = 0.0;
     m_lastManualRefresh = QDateTime();
     m_isLoadingBTC = false;
@@ -2872,6 +3118,10 @@ void QtWalletUI::clearSessionData() {
     if (m_ethereumWalletCard) {
         m_ethereumWalletCard->setBalance("0.00 ETH");
         m_ethereumWalletCard->setTransactionHistory("No transactions yet.");
+    }
+    if (m_linkWalletCard) {
+        m_linkWalletCard->setBalance("0.00000000 LINK");
+        m_linkWalletCard->setTransactionHistory("No transactions yet.");
     }
     if (m_usdtWalletCard) {
         m_usdtWalletCard->setTransactionHistory("No transactions yet.");
@@ -2920,6 +3170,10 @@ double QtWalletUI::calculateTotalTokenUSDValue() {
     // stored In a real implementation, you would fetch token prices from an API
     // For demonstration, we'll use placeholder values
     for (const auto& token : tokensResult.data) {
+        if (isLinkContract(QString::fromStdString(token.contract_address))) {
+            continue;
+        }
+
         // Fetch token balance from blockchain
         if (m_ethereumWallet && !m_ethereumAddress.isEmpty()) {
             auto balanceOpt = m_ethereumWallet->GetTokenBalance(m_ethereumAddress.toStdString(),

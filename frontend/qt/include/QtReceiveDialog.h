@@ -31,7 +31,7 @@ class QtReceiveDialog : public QDialog {
     /**
      * @brief Blockchain type enumeration
      */
-    enum class ChainType { BITCOIN, LITECOIN, ETHEREUM };
+    enum class ChainType { BITCOIN, LITECOIN, ETHEREUM, LINK };
 
     /**
      * @brief Constructor

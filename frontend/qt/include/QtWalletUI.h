@@ -126,11 +126,16 @@ class QtWalletUI : public QWidget {
     void onSendDAIClicked();
     void onReceiveDAIClicked();
 
+    // LINK handlers (ERC-20 on Ethereum)
+    void onSendLINKClicked();
+    void onReceiveLINKClicked();
+
   private:
     struct PriceFetchResult {
         double btcPrice = 0.0;
         double ltcPrice = 0.0;
         double ethPrice = 0.0;
+        double linkPrice = 0.0;
     };
 
     struct TokenBalanceUpdate {
@@ -144,9 +149,11 @@ class QtWalletUI : public QWidget {
         bool btcSuccess = false;
         bool ltcSuccess = false;
         bool ethSuccess = false;
+        bool linkSuccess = false;
         double btcBalance = 0.0;
         double ltcBalance = 0.0;
         double ethBalance = 0.0;
+        double linkBalance = 0.0;
         double tokenUsdValue = 0.0;
         std::vector<std::string> btcTransactions;
         std::vector<std::string> ltcTransactions;
@@ -207,6 +214,13 @@ class QtWalletUI : public QWidget {
                                                    WalletAPI::SimpleWallet* wallet,
                                                    std::uint64_t generation);
 
+    static SendOperationResult sendRealTokenTransaction(
+        const QString& recipientAddress, const QString& contractAddress,
+        const QString& amountRaw, const QString& gasPriceGwei, uint64_t gasLimit,
+        const QString& password, const QString& fromAddress, int userId,
+        Repository::WalletRepository* walletRepository, WalletAPI::EthereumWallet* wallet,
+        const QString& tokenSymbol, const QString& displayAmount, std::uint64_t generation);
+
     // Private helper for deriving private key
     static std::vector<uint8_t> derivePrivateKeyForAddress(
         const QString& address, const QString& password,
@@ -236,6 +250,9 @@ class QtWalletUI : public QWidget {
     class QtExpandableWalletCard* m_litecoinWalletCard;
     class QtExpandableWalletCard* m_ethereumWalletCard;
 
+    // Built-in token wallet
+    class QtExpandableWalletCard* m_linkWalletCard = nullptr;
+
     // Stablecoin section
     QLabel* m_stablecoinSectionHeader;
     class QtExpandableWalletCard* m_usdtWalletCard;
@@ -263,6 +280,7 @@ class QtWalletUI : public QWidget {
     double m_realBalanceBTC;
     double m_realBalanceLTC;
     double m_realBalanceETH;
+    double m_realBalanceLINK = 0.0;
     double m_cachedTokenUsdValue;
     Repository::UserRepository* m_userRepository;
     Repository::WalletRepository* m_walletRepository;
@@ -281,6 +299,7 @@ class QtWalletUI : public QWidget {
     double m_currentBTCPrice;
     double m_currentLTCPrice;
     double m_currentETHPrice;
+    double m_currentLINKPrice = 0.0;
     bool m_isLoadingBTC;
     bool m_isLoadingLTC;
     bool m_isLoadingETH;

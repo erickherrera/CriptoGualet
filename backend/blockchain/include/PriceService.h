@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,15 +32,15 @@ class PriceFetcher {
     int timeout_seconds;
     long last_status_code;
     int cache_ttl_seconds;
-    CachedPriceData cached_price;
+    std::map<std::string, CachedPriceData> cached_prices;
     std::vector<CryptoPriceData> cached_top_cryptos;
     std::chrono::steady_clock::time_point last_top_cryptos_fetch;
     mutable std::mutex cache_mutex;
 
     bool isCacheValid(const std::chrono::steady_clock::time_point& timestamp) const;
-    void updatePriceCache(const CryptoPriceData& data);
+    void updatePriceCache(const std::string& coin_id, const CryptoPriceData& data);
     void updateTopCryptosCache(const std::vector<CryptoPriceData>& data);
-    std::optional<CryptoPriceData> getCachedPrice() const;
+    std::optional<CryptoPriceData> getCachedPrice(const std::string& coin_id) const;
     std::optional<std::vector<CryptoPriceData>> getCachedTopCryptos() const;
 
   public:

@@ -155,7 +155,7 @@ PriceFetcher::PriceFetcher(int timeout)
       timeout_seconds(timeout),
       last_status_code(0),
       cache_ttl_seconds(30),
-      cached_price(),
+      cached_prices(),
       cached_top_cryptos(),
       last_top_cryptos_fetch(),
       cache_mutex() {
@@ -201,13 +201,13 @@ std::optional<double> PriceFetcher::GetBTCPrice() {
 }
 
 std::optional<CryptoPriceData> PriceFetcher::GetCryptoPrice(const std::string& symbol) {
+    const std::string coin_id = getCoinId(symbol);
+
     // Check cache first (getCachedPrice handles its own locking)
-    auto cached = getCachedPrice();
+    auto cached = getCachedPrice(coin_id);
     if (cached) {
         return cached;
     }
-
-    std::string coin_id = getCoinId(symbol);
 
     std::string endpoint = "/simple/price?ids=" + coin_id +
                            "&vs_currencies=usd&include_24hr_change=true&include_last_updated_at="
@@ -220,8 +220,7 @@ std::optional<CryptoPriceData> PriceFetcher::GetCryptoPrice(const std::string& s
 
     auto result = ParsePriceResponse(response, coin_id);
     if (result) {
-        std::lock_guard<std::mutex> lock(cache_mutex);
-        updatePriceCache(*result);
+        updatePriceCache(coin_id, *result);
     }
     return result;
 }
@@ -356,7 +355,7 @@ void PriceFetcher::SetCacheTTL(int seconds) {
 
 void PriceFetcher::ClearCache() {
     std::lock_guard<std::mutex> lock(cache_mutex);
-    cached_price = CachedPriceData();
+    cached_prices.clear();
     cached_top_cryptos.clear();
     last_top_cryptos_fetch = std::chrono::steady_clock::time_point();
 }
@@ -370,10 +369,11 @@ bool PriceFetcher::isCacheValid(const std::chrono::steady_clock::time_point& tim
     return elapsed < cache_ttl_seconds;
 }
 
-void PriceFetcher::updatePriceCache(const CryptoPriceData& data) {
+void PriceFetcher::updatePriceCache(const std::string& coin_id, const CryptoPriceData& data) {
     std::lock_guard<std::mutex> lock(cache_mutex);
-    cached_price.data = data;
-    cached_price.timestamp = std::chrono::steady_clock::now();
+    CachedPriceData& entry = cached_prices[coin_id];
+    entry.data = data;
+    entry.timestamp = std::chrono::steady_clock::now();
 }
 
 void PriceFetcher::updateTopCryptosCache(const std::vector<CryptoPriceData>& data) {
@@ -382,10 +382,11 @@ void PriceFetcher::updateTopCryptosCache(const std::vector<CryptoPriceData>& dat
     last_top_cryptos_fetch = std::chrono::steady_clock::now();
 }
 
-std::optional<CryptoPriceData> PriceFetcher::getCachedPrice() const {
+std::optional<CryptoPriceData> PriceFetcher::getCachedPrice(const std::string& coin_id) const {
     std::lock_guard<std::mutex> lock(cache_mutex);
-    if (isCacheValid(cached_price.timestamp)) {
-        return cached_price.data;
+    const auto it = cached_prices.find(coin_id);
+    if (it != cached_prices.end() && isCacheValid(it->second.timestamp)) {
+        return it->second.data;
     }
     return std::nullopt;
 }

@@ -253,7 +253,7 @@ QString QtExpandableWalletCard::getCryptoIconUrl(const QString& symbol) {
         {"AVAX", "12559/large/Avalanche_Circle_RedWhite_Trans.png"},
         {"SHIB", "11939/large/shiba.png"},
         {"DOT", "12171/large/polkadot.png"},
-        {"LINK", "877/large/chainlink-new-logo.png"},
+        {"LINK", "877/large/Chainlink_Logo_500.png"},
         {"MATIC", "4713/large/matic-token-icon.png"}};
 
     QString imagePath = symbolToImagePath.value(symbol.toUpper(), "1/large/bitcoin.png");

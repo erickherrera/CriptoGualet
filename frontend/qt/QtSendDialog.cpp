@@ -11,6 +11,32 @@
 #include <QRegularExpressionValidator>
 #include <cmath>
 
+namespace {
+
+constexpr const char* kLinkContractAddress = "0x514910771AF9Ca656af840dff83E8264EcF986CA";
+constexpr int kLinkDecimals = 18;
+constexpr int kLinkDisplayDecimals = 8;
+
+// Convert a user-entered token amount to the token's smallest integer unit.
+// The result is kept as a decimal string because an 18-decimal token amount can
+// exceed uint64 for otherwise ordinary values.
+QString tokenAmountToRawUnits(double amount, int displayDecimals, int tokenDecimals) {
+    if (amount <= 0.0 || tokenDecimals < displayDecimals) {
+        return QString();
+    }
+
+    QString text = QString::number(amount, 'f', displayDecimals);
+    text.remove(QLatin1Char('.'));
+    while (text.size() > 1 && text.startsWith(QLatin1Char('0'))) {
+        text.remove(0, 1);
+    }
+
+    text.append(QString(tokenDecimals - displayDecimals, QLatin1Char('0')));
+    return text;
+}
+
+}  // namespace
+
 QtSendDialog::QtSendDialog(ChainType chainType, double currentBalance, double price,
                            QWidget* parent)
     : QDialog(parent),
@@ -19,12 +45,14 @@ QtSendDialog::QtSendDialog(ChainType chainType, double currentBalance, double pr
       m_currentBalance(currentBalance),
       m_cryptoPrice(price),
       m_estimatedFeeSatoshis(DEFAULT_FEE_SATOSHIS),
-      m_gasLimit(DEFAULT_GAS_LIMIT) {
+      m_gasLimit(chainType == ChainType::LINK ? DEFAULT_ERC20_GAS_LIMIT : DEFAULT_GAS_LIMIT) {
     // Set window title based on chain type
     if (m_chainType == ChainType::BITCOIN) {
         setWindowTitle("Send Bitcoin");
     } else if (m_chainType == ChainType::LITECOIN) {
         setWindowTitle("Send Litecoin");
+    } else if (m_chainType == ChainType::LINK) {
+        setWindowTitle("Send Chainlink (LINK)");
     } else {
         setWindowTitle("Send Ethereum");
     }
@@ -57,28 +85,28 @@ void QtSendDialog::setupUI() {
 
     const bool isBitcoin = (m_chainType == ChainType::BITCOIN);
     const bool isLitecoin = (m_chainType == ChainType::LITECOIN);
+    const bool isLink = (m_chainType == ChainType::LINK);
     const bool isBitcoinLike = isBitcoin || isLitecoin;
-    const QString coinSymbol = isBitcoin ? "BTC" : (isLitecoin ? "LTC" : "ETH");
+    const QString coinSymbol =
+        isBitcoin ? "BTC" : (isLitecoin ? "LTC" : (isLink ? "LINK" : "ETH"));
 
     // === Recipient Section ===
     QGroupBox* recipientGroup = new QGroupBox("Recipient");
     QVBoxLayout* recipientLayout = new QVBoxLayout(recipientGroup);
 
-    QString addrLabel =
-        isBitcoin ? "Bitcoin Address:" : (isLitecoin ? "Litecoin Address:" : "Ethereum Address:");
-    m_recipientLabel = new QLabel(addrLabel);
+    m_recipientLabel = new QLabel("Address:");
     recipientLayout->addWidget(m_recipientLabel);
 
     m_recipientInput = new QLineEdit();
     if (isBitcoin) {
         m_recipientInput->setPlaceholderText(
-            "Enter Bitcoin address (e.g., 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa)");
+            "Enter address (e.g., 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa)");
     } else if (isLitecoin) {
         m_recipientInput->setPlaceholderText(
-            "Enter Litecoin address (e.g., LZKqVn1CnZUjz5pN1jLjE8Q6NR3q5jQX9e)");
+            "Enter address (e.g., LZKqVn1CnZUjz5pN1jLjE8Q6NR3q5jQX9e)");
     } else {
         m_recipientInput->setPlaceholderText(
-            "Enter Ethereum address (e.g., 0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb)");
+            "Enter address (e.g., 0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb)");
     }
     recipientLayout->addWidget(m_recipientInput);
 
@@ -97,14 +125,23 @@ void QtSendDialog::setupUI() {
     m_amountLabel = new QLabel(QString("Amount (%1):").arg(coinSymbol));
     amountLayout->addWidget(m_amountLabel);
 
+    const bool amountUsesEightDecimals = isBitcoinLike || isLink;
     QHBoxLayout* amountInputLayout = new QHBoxLayout();
     m_amountInput = new QDoubleSpinBox();
-    m_amountInput->setDecimals(isBitcoinLike ? 8 : 18);  // BTC/LTC: 8 decimals, ETH: 18 decimals
-    m_amountInput->setMinimum(isBitcoinLike ? 0.00000001
-                                            : 0.000000000000000001);  // 1 satoshi/litoshi or 1 wei
-    m_amountInput->setMaximum(m_currentBalance);
-    m_amountInput->setSingleStep(isBitcoinLike ? 0.001 : 0.01);
-    m_amountInput->setValue(isBitcoinLike ? 0.001 : 0.01);
+    // LINK also uses 8 UI decimals even though the token has 18 on-chain
+    // decimals. The raw amount is expanded exactly when the transaction is built.
+    m_amountInput->setDecimals(amountUsesEightDecimals ? 8 : 18);
+    m_amountInput->setMinimum(amountUsesEightDecimals ? 0.00000001
+                                                      : 0.000000000000000001);
+    double maximumAmount = m_currentBalance;
+    if (isLink) {
+        // Round the maximum down to the displayed precision so MAX never
+        // produces an amount that validation considers greater than the balance.
+        maximumAmount = std::floor(maximumAmount * 100000000.0) / 100000000.0;
+    }
+    m_amountInput->setMaximum(maximumAmount);
+    m_amountInput->setSingleStep(amountUsesEightDecimals ? 0.001 : 0.01);
+    m_amountInput->setValue(amountUsesEightDecimals ? 0.001 : 0.01);
     amountInputLayout->addWidget(m_amountInput);
 
     m_maxButton = new QPushButton("MAX");
@@ -150,7 +187,7 @@ void QtSendDialog::setupUI() {
         m_gasLimitInput = new QSpinBox();
         m_gasLimitInput->setMinimum(21000);    // Minimum for ETH transfer
         m_gasLimitInput->setMaximum(1000000);  // Reasonable maximum
-        m_gasLimitInput->setValue(DEFAULT_GAS_LIMIT);
+        m_gasLimitInput->setValue(static_cast<int>(m_gasLimit));
         m_gasLimitInput->setSingleStep(1000);
         gasLayout->addWidget(m_gasLimitInput);
 
@@ -213,12 +250,15 @@ void QtSendDialog::setupUI() {
     m_cancelButton = new QPushButton("Cancel");
     m_cancelButton->setFixedWidth(100);
     m_cancelButton->setCursor(Qt::PointingHandCursor);
+    m_cancelButton->setAutoDefault(false);
+    m_cancelButton->setDefault(false);
     m_buttonLayout->addWidget(m_cancelButton);
 
     m_confirmButton = new QPushButton("Send");
     m_confirmButton->setFixedWidth(100);
     m_confirmButton->setCursor(Qt::PointingHandCursor);
     m_confirmButton->setDefault(true);
+    m_confirmButton->setAutoDefault(true);
     m_buttonLayout->addWidget(m_confirmButton);
 
     m_mainLayout->addLayout(m_buttonLayout);
@@ -255,12 +295,13 @@ void QtSendDialog::applyTheme() {
             background-color: %3;
             border: 1px solid %4;
             border-radius: 8px;
-            margin-top: 10px;
-            padding: 15px;
+            margin-top: 20px;
+            padding: 10px;
             font-weight: bold;
         }
         QGroupBox::title {
             subcontrol-origin: margin;
+            subcontrol-position: top left;
             left: 10px;
             padding: 0 5px;
         }
@@ -319,6 +360,9 @@ void QtSendDialog::onSendMaxClicked() {
         // Calculate max sendable amount (balance - fee)
         double fee = m_estimatedFeeSatoshis / 100000000.0;
         maxAmount = m_currentBalance - fee;
+    } else if (m_chainType == ChainType::LINK) {
+        // LINK gas is paid in ETH, not deducted from the LINK token balance.
+        maxAmount = m_currentBalance;
     } else {
         // For Ethereum, calculate gas cost and subtract from balance
         QString gasPrice = m_proposeGasPrice;  // Use currently selected gas price
@@ -381,6 +425,17 @@ void QtSendDialog::onConfirmClicked() {
                       .arg(formatCrypto(totalAmount))
                       .arg(coinSymbol)
                       .arg(formatUSD(totalAmount * m_cryptoPrice));
+    } else if (m_chainType == ChainType::LINK) {
+        summary = QString(
+                      "<b>Chainlink (LINK) Transaction Summary</b><br><br>"
+                      "Recipient: %1<br>"
+                      "Amount: %2 LINK (%3)<br>"
+                      "Network: Ethereum ERC-20<br>"
+                      "Gas Fee: paid in ETH at send time<br><br>"
+                      "Are you sure you want to send this transaction?")
+                      .arg(m_recipientInput->text())
+                      .arg(formatCrypto(amount))
+                      .arg(formatUSD(amount * m_cryptoPrice));
     } else {
         // Ethereum confirmation summary
         QString gasPrice = m_proposeGasPrice;
@@ -478,6 +533,34 @@ void QtSendDialog::onConfirmClicked() {
         txData.gasLimit = 0;
         txData.totalCostWei = "";
         txData.totalCostETH = 0.0;
+    } else if (m_chainType == ChainType::LINK) {
+        QString gasPrice = m_proposeGasPrice;
+        if (m_gasPriceCombo && m_gasPriceCombo->currentData().toString() == "safe") {
+            gasPrice = m_safeGasPrice;
+        } else if (m_gasPriceCombo && m_gasPriceCombo->currentData().toString() == "fast") {
+            gasPrice = m_fastGasPrice;
+        }
+
+        txData.amountToken = amount;
+        txData.tokenAmountRaw = tokenAmountToRawUnits(amount, kLinkDisplayDecimals, kLinkDecimals);
+        txData.tokenContractAddress = QString::fromLatin1(kLinkContractAddress);
+        txData.tokenSymbol = QStringLiteral("LINK");
+        txData.tokenDecimals = kLinkDecimals;
+        txData.gasPriceGwei = gasPrice;
+        txData.gasLimit = m_gasLimit;
+
+        // Initialize Bitcoin, Litecoin, and native Ethereum fields to defaults
+        txData.amountBTC = 0.0;
+        txData.amountSatoshis = 0;
+        txData.estimatedFeeSatoshis = 0;
+        txData.totalSatoshis = 0;
+        txData.amountLTC = 0.0;
+        txData.amountLitoshis = 0;
+        txData.estimatedFeeLitoshis = 0;
+        txData.totalLitoshis = 0;
+        txData.amountETH = 0.0;
+        txData.totalCostWei = "";
+        txData.totalCostETH = 0.0;
     } else {
         // Ethereum transaction
         QString gasPrice = m_proposeGasPrice;
@@ -520,6 +603,14 @@ void QtSendDialog::onConfirmClicked() {
 }
 
 void QtSendDialog::onCancelClicked() {
+    // Cancellation must never run validation or leave stale error feedback.
+    m_recipientError->hide();
+    m_amountError->hide();
+    if (m_transactionData.has_value() && !m_transactionData->password.isEmpty()) {
+        m_transactionData->password.fill(QChar('\0'));
+        m_transactionData->password.clear();
+    }
+    m_transactionData.reset();
     reject();
 }
 
@@ -553,6 +644,9 @@ void QtSendDialog::updateEstimates() {
                                   .arg(formatCrypto(total))
                                   .arg(coinSymbol)
                                   .arg(formatUSD(totalUSD)));
+    } else if (m_chainType == ChainType::LINK) {
+        m_feeValue->setText("Paid in ETH (estimated at send time)");
+        m_totalValue->setText(QString("%1 LINK + ETH gas").arg(formatCrypto(amount)));
     } else {
         // Ethereum gas fee estimation
         QString gasPrice = m_proposeGasPrice;
@@ -611,8 +705,7 @@ bool QtSendDialog::validateInputs() {
         } else {
             if (!validateEthereumAddress(recipientAddr)) {
                 m_recipientError->setText(
-                    "Invalid Ethereum address format (must start with 0x and contain 40 hex "
-                    "characters)");
+                    "Invalid address format (must start with 0x and contain 40 hex characters)");
                 m_recipientError->show();
                 valid = false;
             }
@@ -635,6 +728,14 @@ bool QtSendDialog::validateInputs() {
                     QString("Insufficient balance. You need %1 %2 (including fee)")
                         .arg(formatCrypto(total))
                         .arg(coinSymbol));
+                m_amountError->show();
+                valid = false;
+            }
+        } else if (m_chainType == ChainType::LINK) {
+            if (amount > m_currentBalance) {
+                m_amountError->setText(
+                    QString("Insufficient LINK balance. Available: %1 LINK")
+                        .arg(formatCrypto(m_currentBalance)));
                 m_amountError->show();
                 valid = false;
             }
@@ -672,7 +773,8 @@ std::optional<QtSendDialog::TransactionData> QtSendDialog::getTransactionData() 
 }
 
 QString QtSendDialog::formatCrypto(double amount) const {
-    if (m_chainType == ChainType::BITCOIN || m_chainType == ChainType::LITECOIN) {
+    if (m_chainType == ChainType::BITCOIN || m_chainType == ChainType::LITECOIN ||
+        m_chainType == ChainType::LINK) {
         return QString::number(amount, 'f', 8);
     } else {
         // For Ethereum, use up to 18 decimals but remove trailing zeros

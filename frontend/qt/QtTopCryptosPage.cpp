@@ -1,9 +1,12 @@
 #include "QtTopCryptosPage.h"
 #include "QtThemeManager.h"
-#include <QTimer>
-#include <QtConcurrent/QtConcurrent>
+#include <QButtonGroup>
 #include <QDebug>
+#include <QDir>
+#include <QFile>
 #include <QGraphicsDropShadowEffect>
+#include <QGridLayout>
+#include <QHash>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -11,10 +14,156 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QRadialGradient>
+#include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QSpacerItem>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QUrl>
+#include <QtConcurrent/QtConcurrent>
 #include <algorithm>
+
+namespace {
+
+constexpr int kIconRenderSize = 96;
+constexpr int kIconRequestTimeoutMs = 8000;
+
+QString iconCacheKey(const QString& symbol) {
+    return symbol.trimmed().toUpper();
+}
+
+QColor iconColorForSymbol(const QString& symbol) {
+    const QString key = iconCacheKey(symbol);
+
+    // Small stable FNV-1a hash so a token keeps the same avatar color across
+    // runs (qHash is intentionally randomized per process in Qt 6).
+    uint hash = 2166136261u;
+    for (const QChar ch : key) {
+        hash ^= static_cast<uint>(ch.unicode());
+        hash *= 16777619u;
+    }
+
+    // Spread hues across the color wheel so adjacent symbols look distinct.
+    const int hue = static_cast<int>((hash * 137u) % 360u);
+    return QColor::fromHsv(hue, 165, 190);
+}
+
+// Always-available icon: a deterministic colored circle with the token's
+// symbol. This is drawn locally, so it can never fail because of the network.
+QPixmap makeSymbolAvatar(const QString& symbol, int size = kIconRenderSize) {
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+    const QColor base = iconColorForSymbol(symbol);
+    QRadialGradient gradient(size * 0.35, size * 0.30, size * 0.85);
+    gradient.setColorAt(0.0, base.lighter(135));
+    gradient.setColorAt(1.0, base.darker(110));
+
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(gradient);
+    painter.drawEllipse(0, 0, size, size);
+
+    QString text = iconCacheKey(symbol);
+    if (text.isEmpty()) {
+        text = QStringLiteral("?");
+    } else if (text.size() > 3) {
+        text = text.left(3);
+    }
+
+    QFont font = painter.font();
+    font.setBold(true);
+    const int pixelSize = text.size() >= 3 ? qRound(size * 0.30)
+                                           : text.size() == 2 ? qRound(size * 0.38)
+                                                              : qRound(size * 0.46);
+    font.setPixelSize(pixelSize);
+    painter.setFont(font);
+    painter.setPen(Qt::white);
+    painter.drawText(QRect(0, 0, size, size), Qt::AlignCenter, text);
+
+    return pixmap;
+}
+
+QPixmap roundIconPixmap(const QPixmap& source, int size = kIconRenderSize) {
+    if (source.isNull()) {
+        return QPixmap();
+    }
+
+    QPixmap rounded(size, size);
+    rounded.fill(Qt::transparent);
+
+    QPainter painter(&rounded);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    QPainterPath clip;
+    clip.addEllipse(QRectF(0, 0, size, size));
+    painter.setClipPath(clip);
+
+    const QPixmap scaled =
+        source.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    painter.drawPixmap((size - scaled.width()) / 2, (size - scaled.height()) / 2, scaled);
+
+    return rounded;
+}
+
+QHash<QString, QPixmap>& iconMemoryCache() {
+    static QHash<QString, QPixmap> cache;
+    return cache;
+}
+
+QString iconDiskCacheDir() {
+    QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (base.isEmpty()) {
+        base = QDir::tempPath() + QStringLiteral("/CriptoGualet");
+    }
+    return base + QStringLiteral("/crypto-icons");
+}
+
+QString iconDiskCachePath(const QString& symbol) {
+    QString safe = iconCacheKey(symbol);
+    safe.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]")), QStringLiteral("_"));
+    return iconDiskCacheDir() + QLatin1Char('/') + safe + QStringLiteral(".png");
+}
+
+QPixmap loadIconFromDiskCache(const QString& symbol) {
+    QFile file(iconDiskCachePath(symbol));
+    if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
+        return QPixmap();
+    }
+
+    QPixmap pixmap;
+    if (!pixmap.loadFromData(file.readAll())) {
+        return QPixmap();
+    }
+    return roundIconPixmap(pixmap);
+}
+
+void saveIconToDiskCache(const QString& symbol, const QPixmap& pixmap) {
+    if (pixmap.isNull()) {
+        return;
+    }
+
+    QDir dir(iconDiskCacheDir());
+    if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
+        return;
+    }
+
+    pixmap.save(iconDiskCachePath(symbol), "PNG");
+}
+
+bool isUsableHttpUrl(const QString& text) {
+    const QUrl url(text.trimmed());
+    return url.isValid() && !url.host().isEmpty() &&
+           (url.scheme() == QStringLiteral("https") || url.scheme() == QStringLiteral("http"));
+}
+
+}  // namespace
 
 // ============================================================================
 // QtCryptoCard Implementation
@@ -24,7 +173,11 @@ QtCryptoCard::QtCryptoCard(QWidget* parent)
     : QFrame(parent),
       m_themeManager(&QtThemeManager::instance()),
       m_networkManager(new QNetworkAccessManager(this)),
-      m_iconLoaded(false) {
+      m_nextIconRequestId(0),
+      m_pendingIconRequestId(0),
+      m_iconCandidateIndex(0),
+      m_iconLoaded(false),
+      m_iconDownloadInFlight(false) {
     setupUI();
     applyTheme();
 
@@ -102,17 +255,32 @@ void QtCryptoCard::setupUI() {
 }
 
 void QtCryptoCard::setCryptoData(const PriceService::CryptoPriceData& cryptoData, int rank) {
-    QString symbol = QString::fromStdString(cryptoData.symbol);
+    const QString symbol = QString::fromStdString(cryptoData.symbol).trimmed().toUpper();
     m_currentSymbol = symbol;
-    m_currentImageUrl = QString::fromStdString(cryptoData.image_url);
+    m_currentImageUrl = QString::fromStdString(cryptoData.image_url).trimmed();
 
-    // Set placeholder while loading
-    m_iconLabel->clear();
-    QColor placeholderBg = m_themeManager->secondaryColor();
-    placeholderBg.setAlphaF(0.1f);  // 10% opacity
-    m_iconLabel->setStyleSheet(QString("border-radius: 20px; background-color: %1;")
-                                   .arg(placeholderBg.name(QColor::HexArgb)));
+    // Reset icon loading state so the card can pick up refreshed data.
+    m_iconCandidates.clear();
+    m_pendingIconUrl.clear();
+    m_pendingIconRequestId = 0;
+    m_iconCandidateIndex = 0;
     m_iconLoaded = false;
+    m_iconDownloadInFlight = false;
+    if (m_activeIconReply) {
+        m_activeIconReply->abort();
+        m_activeIconReply.clear();
+    }
+
+    // The card must never be blank. Use a previously fetched logo if we have
+    // one, otherwise draw a deterministic symbol avatar immediately. A network
+    // icon will replace it later if one can be downloaded.
+    const QPixmap cachedIcon = iconMemoryCache().value(iconCacheKey(symbol));
+    if (!cachedIcon.isNull()) {
+        applyIconPixmap(cachedIcon);
+        m_iconLoaded = true;
+    } else {
+        applyIconPixmap(makeSymbolAvatar(symbol));
+    }
 
     // Add rank prefix to symbol
     m_symbolLabel->setText(QString("#%1  %2").arg(rank).arg(symbol));
@@ -164,36 +332,108 @@ QString QtCryptoCard::formatMarketCap(double marketCap) {
 }
 
 void QtCryptoCard::loadIcon(const QString& symbol) {
-    if (m_iconLoaded) {
+    if (m_iconLoaded || m_iconDownloadInFlight) {
         return;
     }
 
-    QString iconUrl;
-    bool useApiUrl = false;
+    if (iconCacheKey(symbol) != iconCacheKey(m_currentSymbol)) {
+        return;
+    }
 
-    if (!m_currentImageUrl.isEmpty()) {
-        QUrl url(m_currentImageUrl);
-        if (url.isValid() && !url.host().isEmpty()) {
-            iconUrl = m_currentImageUrl;
-            useApiUrl = true;
-            qDebug() << "Using API image URL for" << symbol << ":" << iconUrl;
+    // Check the on-disk cache only when a card is actually about to load. This
+    // avoids reading 100 cache files on the UI thread during every refresh.
+    const QPixmap diskIcon = loadIconFromDiskCache(m_currentSymbol);
+    if (!diskIcon.isNull()) {
+        iconMemoryCache().insert(iconCacheKey(m_currentSymbol), diskIcon);
+        applyIconPixmap(diskIcon);
+        m_iconLoaded = true;
+        return;
+    }
+
+    if (m_iconCandidates.isEmpty()) {
+        m_iconCandidates = buildIconUrlCandidates();
+    }
+
+    if (m_iconCandidateIndex >= m_iconCandidates.size()) {
+        setFallbackIcon();
+        return;
+    }
+
+    startIconDownload(m_iconCandidates.at(m_iconCandidateIndex));
+}
+
+QStringList QtCryptoCard::buildIconUrlCandidates() const {
+    QStringList urls;
+
+    const auto addCandidate = [&urls](const QString& url) {
+        const QString trimmed = url.trimmed();
+        if (isUsableHttpUrl(trimmed) && !urls.contains(trimmed)) {
+            urls.append(trimmed);
         }
+    };
+
+    // 1) The exact CDN URL returned by CoinGecko's markets endpoint.
+    addCandidate(m_currentImageUrl);
+
+    // 2) Symbol-based CDNs. These do not depend on CoinGecko's internal image
+    //    IDs, so they keep working when CoinGecko rotates asset filenames.
+    const QString lowerSymbol = m_currentSymbol.toLower();
+    if (!lowerSymbol.isEmpty()) {
+        addCandidate(QStringLiteral("https://assets.coincap.io/assets/icons/%1@2x.png")
+                         .arg(lowerSymbol));
+        addCandidate(
+            QStringLiteral(
+                "https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@0.18.1/128/color/%1.png")
+                .arg(lowerSymbol));
     }
 
-    if (!useApiUrl) {
-        iconUrl = getCryptoIconUrl(symbol);
-        qDebug() << "Using fallback static mapping for" << symbol << ":" << iconUrl;
+    // 3) Legacy CoinGecko static mapping, if we know this symbol.
+    addCandidate(getCryptoIconUrl(m_currentSymbol));
+
+    return urls;
+}
+
+void QtCryptoCard::startIconDownload(const QString& url) {
+    if (!isUsableHttpUrl(url)) {
+        ++m_iconCandidateIndex;
+        if (m_iconCandidateIndex < m_iconCandidates.size()) {
+            startIconDownload(m_iconCandidates.at(m_iconCandidateIndex));
+        } else {
+            setFallbackIcon();
+        }
+        return;
     }
 
-    QNetworkRequest request;
-    request.setUrl(QUrl(iconUrl));
+    qDebug() << "Downloading icon for" << m_currentSymbol << "from" << url;
+
+    QNetworkRequest request{QUrl(url)};
     request.setHeader(QNetworkRequest::UserAgentHeader, "CriptoGualet/1.0");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
-    m_networkManager->get(request);
+    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
+                         QNetworkRequest::PreferCache);
+    // Never let a stalled request block the icon forever.
+    request.setTransferTimeout(kIconRequestTimeoutMs);
+
+    m_pendingIconUrl = url;
+    m_iconDownloadInFlight = true;
+
+    m_pendingIconRequestId = ++m_nextIconRequestId;
+    m_activeIconReply = m_networkManager->get(request);
+    m_activeIconReply->setProperty("iconSymbol", m_currentSymbol);
+    m_activeIconReply->setProperty("iconUrl", url);
+    m_activeIconReply->setProperty("iconRequestId", m_pendingIconRequestId);
 }
 
-QString QtCryptoCard::getCryptoIconUrl(const QString& symbol) {
+void QtCryptoCard::applyIconPixmap(const QPixmap& pixmap) {
+    if (!m_iconLabel || pixmap.isNull()) {
+        return;
+    }
+    m_iconLabel->setStyleSheet(QString());
+    m_iconLabel->setPixmap(pixmap);
+}
+
+QString QtCryptoCard::getCryptoIconUrl(const QString& symbol) const {
     // Use CoinGecko assets API
     // Format: https://assets.coingecko.com/coins/images/{id}/large/{coin}.png
     // Expanded to cover top 100+ cryptocurrencies
@@ -310,85 +550,74 @@ QString QtCryptoCard::getCryptoIconUrl(const QString& symbol) {
         {"QTUM", "1684/large/qtum.png"},
         {"AR", "5186/large/arweave.png"}};
 
-    QString imagePath = symbolToImagePath.value(symbol.toUpper(), "1/large/bitcoin.png");
+    const QString imagePath = symbolToImagePath.value(iconCacheKey(symbol));
+    if (imagePath.isEmpty()) {
+        return QString();
+    }
     return QString("https://assets.coingecko.com/coins/images/%1").arg(imagePath);
 }
 
 void QtCryptoCard::onIconDownloaded(QNetworkReply* reply) {
-    if (reply->error() == QNetworkReply::NoError) {
-        QByteArray imageData = reply->readAll();
-        QPixmap pixmap;
-
-        if (pixmap.loadFromData(imageData)) {
-            // Use higher resolution for better quality (2x the display size)
-            int highResSize = 96;
-
-            // Scale pixmap to high resolution with smooth transformation
-            QPixmap scaledPixmap = pixmap.scaled(highResSize, highResSize, Qt::KeepAspectRatio,
-                                                 Qt::SmoothTransformation);
-
-            // Create a rounded pixmap at high resolution
-            QPixmap roundedPixmap(highResSize, highResSize);
-            roundedPixmap.fill(Qt::transparent);
-
-            QPainter painter(&roundedPixmap);
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.setRenderHint(QPainter::SmoothPixmapTransform);
-
-            QPainterPath path;
-            path.addEllipse(0, 0, highResSize, highResSize);
-            painter.setClipPath(path);
-
-            // Center the scaled pixmap
-            int x = (highResSize - scaledPixmap.width()) / 2;
-            int y = (highResSize - scaledPixmap.height()) / 2;
-            painter.drawPixmap(x, y, scaledPixmap);
-
-            // Label will scale this down to 48x48 with smooth transformation
-            m_iconLabel->setPixmap(roundedPixmap);
-            m_iconLabel->setStyleSheet("");
-            m_iconLoaded = true;
-
-            qDebug() << "Successfully loaded crypto icon from" << reply->url().toString();
-        } else {
-            qDebug() << "Failed to load image data from" << reply->url().toString();
-            setFallbackIcon();
-        }
-    } else {
-        qDebug() << "Network error downloading crypto icon:" << reply->errorString() << "from"
-                 << reply->url().toString();
-        setFallbackIcon();
+    if (!reply) {
+        return;
+    }
+    if (m_activeIconReply == reply) {
+        m_activeIconReply.clear();
     }
     reply->deleteLater();
+
+    const QString replySymbol = reply->property("iconSymbol").toString();
+    const QString replyUrl = reply->property("iconUrl").toString();
+    const quint64 replyRequestId = reply->property("iconRequestId").toULongLong();
+
+    // A refresh, sort or search can move a different coin into this card while
+    // a request is still running. Never let a stale reply overwrite the new coin.
+    if (replyRequestId != m_pendingIconRequestId || replySymbol != m_currentSymbol ||
+        replyUrl != m_pendingIconUrl) {
+        return;
+    }
+
+    m_iconDownloadInFlight = false;
+
+    if (reply->error() == QNetworkReply::NoError) {
+        const QByteArray imageData = reply->readAll();
+        if (!imageData.isEmpty()) {
+            QPixmap downloaded;
+            if (downloaded.loadFromData(imageData)) {
+                const QPixmap rounded = roundIconPixmap(downloaded);
+                if (!rounded.isNull()) {
+                    iconMemoryCache().insert(iconCacheKey(m_currentSymbol), rounded);
+                    saveIconToDiskCache(m_currentSymbol, rounded);
+                    applyIconPixmap(rounded);
+                    m_iconLoaded = true;
+
+                    qDebug() << "Successfully loaded crypto icon from" << replyUrl;
+                    return;
+                }
+            }
+        }
+        qDebug() << "Failed to decode image data from" << replyUrl;
+    } else {
+        qDebug() << "Network error downloading crypto icon:" << reply->errorString() << "from"
+                 << replyUrl;
+    }
+
+    // Try the next independent source. The symbol avatar stays visible while
+    // these attempts run, so the card is never blank.
+    ++m_iconCandidateIndex;
+    if (m_iconCandidateIndex < m_iconCandidates.size()) {
+        startIconDownload(m_iconCandidates.at(m_iconCandidateIndex));
+    } else {
+        setFallbackIcon();
+    }
 }
 
 void QtCryptoCard::setFallbackIcon() {
-    // Use higher resolution for better quality
-    int highResSize = 96;
-
-    // Create a simple colored circle as fallback at high resolution
-    QPixmap fallback(highResSize, highResSize);
-    fallback.fill(Qt::transparent);
-
-    QPainter painter(&fallback);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    // Draw colored circle
-    painter.setBrush(QColor(100, 116, 139, 50));
-    painter.setPen(Qt::NoPen);
-    painter.drawEllipse(0, 0, highResSize, highResSize);
-
-    // Draw currency symbol
-    painter.setPen(QColor(100, 116, 139));
-    QFont font = painter.font();
-    font.setPointSize(36);  // Scaled up for high-res
-    font.setBold(true);
-    painter.setFont(font);
-    painter.drawText(QRect(0, 0, highResSize, highResSize), Qt::AlignCenter, "$");
-
-    // Label will scale this down to 48x48 with smooth transformation
-    m_iconLabel->setPixmap(fallback);
-    m_iconLabel->setStyleSheet("");
+    // Last resort: render an avatar locally from the symbol. This cannot fail,
+    // so the card always has an icon even when every network source is down.
+    applyIconPixmap(makeSymbolAvatar(m_currentSymbol));
+    m_iconLoaded = true;
+    m_iconDownloadInFlight = false;
 }
 
 void QtCryptoCard::applyTheme() {
@@ -574,17 +803,19 @@ void QtTopCryptosPage::createHeader() {
     headerLayout->addLayout(topRow);
     headerLayout->addLayout(titleLayout);
 
-    // Search and filter controls row
+    // Search controls row
     QHBoxLayout* controlsRow = new QHBoxLayout();
     controlsRow->setSpacing(10);  // Compacted
     createSearchBar();
-    createSortDropdown();
 
     controlsRow->addWidget(m_searchBox, 1);
     controlsRow->addWidget(m_clearSearchButton);
-    controlsRow->addWidget(m_sortDropdown);
 
     headerLayout->addLayout(controlsRow);
+
+    // Sort buttons row
+    createSortButtons();
+    headerLayout->addWidget(m_sortButtonsContainer);
 
     m_loadingBar = new QProgressBar(m_headerWidget);
     m_loadingBar->setRange(0, 0);
@@ -625,25 +856,68 @@ void QtTopCryptosPage::createSearchBar() {
     connect(m_searchBox, &QLineEdit::textChanged, this, &QtTopCryptosPage::onSearchTextChanged);
 }
 
-void QtTopCryptosPage::createSortDropdown() {
-    m_sortDropdown = new QComboBox(m_headerWidget);
-    m_sortDropdown->setFixedHeight(38);  // Compacted (was 44)
-    m_sortDropdown->setCursor(Qt::PointingHandCursor);
+void QtTopCryptosPage::createSortButtons() {
+    m_sortButtonsContainer = new QWidget(m_headerWidget);
 
-    // Add sort options
-    m_sortDropdown->addItem("Rank (Default)");
-    m_sortDropdown->addItem("Price: High to Low");
-    m_sortDropdown->addItem("Price: Low to High");
-    m_sortDropdown->addItem("24h Change: Highest Gainers");
-    m_sortDropdown->addItem("24h Change: Biggest Losers");
-    m_sortDropdown->addItem("Market Cap: Largest");
-    m_sortDropdown->addItem("Market Cap: Smallest");
-    m_sortDropdown->addItem("Name: A-Z");
-    m_sortDropdown->addItem("Name: Z-A");
+    QVBoxLayout* containerLayout = new QVBoxLayout(m_sortButtonsContainer);
+    containerLayout->setContentsMargins(0, 0, 0, 0);
+    containerLayout->setSpacing(4);
 
-    // Connect sort changes
-    connect(m_sortDropdown, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+    QLabel* sortLabel = new QLabel(QStringLiteral("Sort by"), m_sortButtonsContainer);
+    sortLabel->setObjectName(QStringLiteral("sortLabel"));
+    containerLayout->addWidget(sortLabel);
+
+    QGridLayout* sortLayout = new QGridLayout();
+    sortLayout->setContentsMargins(0, 0, 0, 0);
+    sortLayout->setHorizontalSpacing(8);
+    sortLayout->setVerticalSpacing(8);
+    containerLayout->addLayout(sortLayout);
+
+    const QStringList labels = {
+        QStringLiteral("Largest MCap"), QStringLiteral("Smallest MCap"),
+        QStringLiteral("Gainers"), QStringLiteral("Losers")};
+    const QStringList tooltips = {
+        QStringLiteral("Market Cap: Largest"),
+        QStringLiteral("Market Cap: Smallest"),
+        QStringLiteral("24h Change: Highest Gainers"),
+        QStringLiteral("24h Change: Biggest Losers")};
+
+    m_sortButtonGroup = new QButtonGroup(m_sortButtonsContainer);
+    m_sortButtonGroup->setExclusive(true);
+
+    m_sortButtons.clear();
+    const int columns = 4;
+    for (int i = 0; i < labels.size(); ++i) {
+        QPushButton* button = new QPushButton(labels.at(i), m_sortButtonsContainer);
+        button->setCheckable(true);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setToolTip(tooltips.value(i));
+        button->setMinimumHeight(32);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+
+        m_sortButtonGroup->addButton(button, i);
+        m_sortButtons.append(button);
+        sortLayout->addWidget(button, i / columns, i % columns);
+    }
+
+    for (int column = 0; column < columns; ++column) {
+        sortLayout->setColumnStretch(column, 1);
+    }
+
+    if (!m_sortButtons.isEmpty()) {
+        m_sortButtons.first()->setChecked(true);
+    }
+
+    connect(m_sortButtonGroup, &QButtonGroup::idClicked, this,
             &QtTopCryptosPage::onSortChanged);
+}
+
+void QtTopCryptosPage::setSortButtonsEnabled(bool enabled) {
+    for (QPushButton* button : m_sortButtons) {
+        if (button) {
+            button->setEnabled(enabled);
+        }
+    }
 }
 
 void QtTopCryptosPage::createCryptoCards() {
@@ -692,7 +966,7 @@ void QtTopCryptosPage::fetchTopCryptos() {
 
     // Disable controls during fetch
     m_searchBox->setEnabled(false);
-    m_sortDropdown->setEnabled(false);
+    setSortButtonsEnabled(false);
     m_refreshButton->setEnabled(false);
     if (m_loadingBar) {
         m_loadingBar->setVisible(true);
@@ -731,7 +1005,7 @@ void QtTopCryptosPage::onTopCryptosFetched() {
     m_retryStatusAttempt = 0;
 
     m_searchBox->setEnabled(true);
-    m_sortDropdown->setEnabled(true);
+    setSortButtonsEnabled(true);
     m_refreshButton->setEnabled(true);
     m_refreshButton->setText("⟳ Refresh");
     if (m_loadingBar) {
@@ -879,42 +1153,7 @@ void QtTopCryptosPage::applySearchFilter() {
 
 void QtTopCryptosPage::applySorting() {
     switch (m_currentSortIndex) {
-        case 0:  // Rank (Default) - already sorted by market cap from API
-            break;
-
-        case 1:  // Price: High to Low
-            std::sort(
-                m_filteredData.begin(), m_filteredData.end(),
-                [](const PriceService::CryptoPriceData& a, const PriceService::CryptoPriceData& b) {
-                    return a.usd_price > b.usd_price;
-                });
-            break;
-
-        case 2:  // Price: Low to High
-            std::sort(
-                m_filteredData.begin(), m_filteredData.end(),
-                [](const PriceService::CryptoPriceData& a, const PriceService::CryptoPriceData& b) {
-                    return a.usd_price < b.usd_price;
-                });
-            break;
-
-        case 3:  // 24h Change: Highest Gainers
-            std::sort(
-                m_filteredData.begin(), m_filteredData.end(),
-                [](const PriceService::CryptoPriceData& a, const PriceService::CryptoPriceData& b) {
-                    return a.price_change_24h > b.price_change_24h;
-                });
-            break;
-
-        case 4:  // 24h Change: Biggest Losers
-            std::sort(
-                m_filteredData.begin(), m_filteredData.end(),
-                [](const PriceService::CryptoPriceData& a, const PriceService::CryptoPriceData& b) {
-                    return a.price_change_24h < b.price_change_24h;
-                });
-            break;
-
-        case 5:  // Market Cap: Largest
+        case 0:  // Market Cap: Largest (default)
             std::sort(
                 m_filteredData.begin(), m_filteredData.end(),
                 [](const PriceService::CryptoPriceData& a, const PriceService::CryptoPriceData& b) {
@@ -922,7 +1161,7 @@ void QtTopCryptosPage::applySorting() {
                 });
             break;
 
-        case 6:  // Market Cap: Smallest
+        case 1:  // Market Cap: Smallest
             std::sort(
                 m_filteredData.begin(), m_filteredData.end(),
                 [](const PriceService::CryptoPriceData& a, const PriceService::CryptoPriceData& b) {
@@ -930,19 +1169,19 @@ void QtTopCryptosPage::applySorting() {
                 });
             break;
 
-        case 7:  // Name: A-Z
+        case 2:  // 24h Change: Highest Gainers
             std::sort(
                 m_filteredData.begin(), m_filteredData.end(),
                 [](const PriceService::CryptoPriceData& a, const PriceService::CryptoPriceData& b) {
-                    return a.name < b.name;
+                    return a.price_change_24h > b.price_change_24h;
                 });
             break;
 
-        case 8:  // Name: Z-A
+        case 3:  // 24h Change: Biggest Losers
             std::sort(
                 m_filteredData.begin(), m_filteredData.end(),
                 [](const PriceService::CryptoPriceData& a, const PriceService::CryptoPriceData& b) {
-                    return a.name > b.name;
+                    return a.price_change_24h < b.price_change_24h;
                 });
             break;
     }
@@ -968,22 +1207,53 @@ void QtTopCryptosPage::updateResultCounter() {
 }
 
 void QtTopCryptosPage::loadVisibleIcons() {
-    if (!m_scrollArea)
+    if (!m_scrollArea) {
         return;
+    }
 
-    qDebug() << "loadVisibleIcons called - filteredData size:" << m_filteredData.size()
-             << "cards size:" << m_cryptoCards.size();
+    QWidget* viewport = m_scrollArea->viewport();
+    if (!viewport) {
+        return;
+    }
 
-    for (int i = 0; i < static_cast<int>(m_filteredData.size()) && i < m_cryptoCards.size(); ++i) {
-        QtCryptoCard* card = m_cryptoCards[i];
-        if (!card->isVisible()) {
+    // Widget::isVisible() is true for every card in a scroll area, even the
+    // ones scrolled far out of the viewport. That previously started up to 100
+    // simultaneous downloads, which in turn caused CDN throttling and missing
+    // icons. Only load what is actually near the viewport.
+    const int prefetch = qMax(120, viewport->height() / 3);
+    const QRect viewportRect(viewport->mapToGlobal(QPoint(0, 0)), viewport->size());
+    const QRect loadRect = viewportRect.adjusted(0, -prefetch, 0, prefetch);
+
+    const int count = qMin(static_cast<int>(m_filteredData.size()), m_cryptoCards.size());
+    bool anyCardInView = false;
+    for (int i = 0; i < count; ++i) {
+        QtCryptoCard* card = m_cryptoCards.at(i);
+        if (!card || !card->isVisible()) {
             continue;
         }
 
+        const QRect cardRect(card->mapToGlobal(QPoint(0, 0)), card->size());
+        if (!loadRect.intersects(cardRect)) {
+            continue;
+        }
+
+        anyCardInView = true;
         if (!card->isIconLoaded()) {
-            QString symbol = QString::fromStdString(m_filteredData[i].symbol);
-            qDebug() << "Loading icon for" << symbol << "at index" << i;
+            const QString symbol = QString::fromStdString(m_filteredData[i].symbol);
             card->loadIcon(symbol);
+        }
+    }
+
+    // The first call can happen before the scroll area has laid out its
+    // children (all card heights are still zero). Load the first screenful so
+    // icons are ready by the time the layout becomes visible.
+    if (!anyCardInView && count > 0) {
+        const int firstScreen = qMin(count, 12);
+        for (int i = 0; i < firstScreen; ++i) {
+            QtCryptoCard* card = m_cryptoCards.at(i);
+            if (card && card->isVisible() && !card->isIconLoaded()) {
+                card->loadIcon(QString::fromStdString(m_filteredData[i].symbol));
+            }
         }
     }
 }
@@ -1089,46 +1359,44 @@ void QtTopCryptosPage::applyTheme() {
                                    .arg(m_themeManager->accentColor().blue());
     m_clearSearchButton->setStyleSheet(clearButtonStyle);
 
-    // Sort dropdown styling
-    QString dropdownStyle = QString(
-                                "QComboBox {"
-                                "  background-color: %1;"
-                                "  border: 2px solid rgba(%2, %3, %4, 0.3);"
-                                "  border-radius: 8px;"
-                                "  color: %5;"
-                                "  font-size: 14px;"
-                                "  padding: 8px 14px;"  // Compacted (was 10 16)
-                                "  min-width: 180px;"   // Slightly narrower (was 200)
-                                "}"
-                                "QComboBox:hover {"
-                                "  border: 2px solid rgba(%2, %3, %4, 0.5);"
-                                "}"
-                                "QComboBox:disabled {"
-                                "  opacity: 0.5;"
-                                "}"
-                                "QComboBox::drop-down {"
-                                "  border: none;"
-                                "  padding-right: 10px;"
-                                "}"
-                                "QComboBox::down-arrow {"
-                                "  width: 12px;"
-                                "  height: 12px;"
-                                "}"
-                                "QComboBox QAbstractItemView {"
-                                "  background-color: %1;"
-                                "  border: 2px solid rgba(%2, %3, %4, 0.3);"
-                                "  border-radius: 8px;"
-                                "  color: %5;"
-                                "  selection-background-color: %6;"
-                                "  padding: 4px;"
-                                "}")
-                                .arg(surfaceColor)
-                                .arg(m_themeManager->accentColor().red())
-                                .arg(m_themeManager->accentColor().green())
-                                .arg(m_themeManager->accentColor().blue())
-                                .arg(txtColor)
-                                .arg(accentColor);
-    m_sortDropdown->setStyleSheet(dropdownStyle);
+    // Sort button styling
+    const QString sortButtonStyle =
+        QString(
+            "QLabel#sortLabel {"
+            "  color: %7;"
+            "  font-size: 11px;"
+            "  font-weight: 600;"
+            "  padding: 0;"
+            "}"
+            "QPushButton {"
+            "  background-color: %1;"
+            "  border: 2px solid rgba(%2, %3, %4, 0.3);"
+            "  border-radius: 8px;"
+            "  color: %5;"
+            "  font-size: 12px;"
+            "  font-weight: 600;"
+            "  padding: 6px 10px;"
+            "}"
+            "QPushButton:hover {"
+            "  border: 2px solid rgba(%2, %3, %4, 0.5);"
+            "}"
+            "QPushButton:checked {"
+            "  background-color: rgba(%2, %3, %4, 0.18);"
+            "  border: 2px solid %6;"
+            "  color: %6;"
+            "}"
+            "QPushButton:disabled {"
+            "  color: %7;"
+            "  border: 2px solid rgba(%2, %3, %4, 0.12);"
+            "}")
+            .arg(surfaceColor)
+            .arg(m_themeManager->accentColor().red())
+            .arg(m_themeManager->accentColor().green())
+            .arg(m_themeManager->accentColor().blue())
+            .arg(txtColor)
+            .arg(accentColor)
+            .arg(m_themeManager->dimmedTextColor().name());
+    m_sortButtonsContainer->setStyleSheet(sortButtonStyle);
 
     // Title styling
     QFont titleFont = m_themeManager->titleFont();
@@ -1178,6 +1446,10 @@ void QtTopCryptosPage::onSearchTextChanged(const QString& text) {
 }
 
 void QtTopCryptosPage::onSortChanged(int index) {
+    if (index == m_currentSortIndex) {
+        return;
+    }
+
     m_currentSortIndex = index;
     qDebug() << "Sort changed to index" << index;
 
