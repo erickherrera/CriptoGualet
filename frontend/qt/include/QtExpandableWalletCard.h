@@ -43,6 +43,7 @@ class QtExpandableWalletCard : public QFrame {
 
   private slots:
     void toggleExpanded();
+    void onExpandAnimationFinished();
     void onIconDownloaded(QNetworkReply* reply);
     void onThemeChanged();
 
@@ -54,6 +55,7 @@ class QtExpandableWalletCard : public QFrame {
     void updateStyles();
     QString getCryptoIconUrl(const QString& symbol);
     void setFallbackIcon();
+    int currentContentHeight() const;
 
     // Theme
     QtThemeManager* m_themeManager;

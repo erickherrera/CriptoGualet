@@ -10,6 +10,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QSizePolicy>
 
 QtExpandableWalletCard::QtExpandableWalletCard(QtThemeManager* themeManager, QWidget* parent)
     : QFrame(parent),
@@ -30,6 +31,16 @@ QtExpandableWalletCard::QtExpandableWalletCard(QtThemeManager* themeManager, QWi
       m_expandAnimation(nullptr),
       m_cryptoSymbol() {
     setupUI();
+
+    // The expanded content is revealed by animating its maximum height. The
+    // surrounding layouts pick up every step, so the card and its scroll area
+    // grow and shrink along with it.
+    m_expandAnimation = new QPropertyAnimation(m_expandedContent, "maximumHeight", this);
+    m_expandAnimation->setDuration(EXPAND_DURATION);
+    m_expandAnimation->setEasingCurve(QEasingCurve::OutCubic);
+    connect(m_expandAnimation, &QPropertyAnimation::finished, this,
+            &QtExpandableWalletCard::onExpandAnimationFinished);
+
     applyTheme();
 
     if (m_networkManager) {
@@ -115,6 +126,11 @@ void QtExpandableWalletCard::setupUI() {
     // Expanded content
     m_expandedContent = new QWidget(this);
     m_expandedContent->setObjectName("expandedCard");
+    // The content is revealed by clamping its height, so it must be exactly as
+    // tall as its own layout asks for. The default policy lets the surrounding
+    // layouts squeeze it below its natural height (the reveal then stalls) or
+    // stretch the card while the content is clamped (the header then stretches).
+    m_expandedContent->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     m_expandedContent->setVisible(false);
 
     QVBoxLayout* expandedLayout = new QVBoxLayout(m_expandedContent);
@@ -360,45 +376,54 @@ void QtExpandableWalletCard::toggleExpanded() {
     if (!m_expandedContent)
         return;
 
-    // Create animation on first use
-    if (!m_expandAnimation) {
-        m_expandAnimation = new QPropertyAnimation(m_expandedContent, "maximumHeight", this);
-        m_expandAnimation->setEasingCurve(QEasingCurve::OutCubic);
-        connect(m_expandAnimation, &QPropertyAnimation::finished, this, [this]() {
-            if (!m_isExpanded) {
-                // Hide after collapse completes to free layout space
-                m_expandedContent->setVisible(false);
-            } else {
-                // Remove height constraint after expand completes for natural sizing
-                m_expandedContent->setMaximumHeight(16777215);  // QWIDGETSIZE_MAX
-            }
-        });
-    }
+    // Toggling while an animation is still running must continue from the height
+    // that is on screen right now, instead of snapping to the fully open or fully
+    // closed height first.
+    m_expandAnimation->stop();
+    const int startHeight = currentContentHeight();
+    const int endHeight = m_isExpanded ? m_expandedContent->sizeHint().height() : 0;
 
-    // Stop any running animation for smooth interruption
-    if (m_expandAnimation->state() == QAbstractAnimation::Running) {
-        m_expandAnimation->stop();
-    }
+    m_expandAnimation->setStartValue(startHeight);
+    m_expandAnimation->setEndValue(endHeight);
 
     if (m_isExpanded) {
-        // Expanding: measure natural height, then animate from 0 to target
+        // Constrain the height first, so the content is never shown at its full size.
+        m_expandedContent->setMaximumHeight(startHeight);
         m_expandedContent->setVisible(true);
-        m_expandedContent->setMaximumHeight(0);
-        m_expandedContent->adjustSize();
-        int targetHeight = m_expandedContent->sizeHint().height();
+    }
 
-        m_expandAnimation->setDuration(EXPAND_DURATION);
-        m_expandAnimation->setStartValue(0);
-        m_expandAnimation->setEndValue(targetHeight);
-    } else {
-        // Collapsing: animate from current height to 0
-        int currentHeight = m_expandedContent->height();
-        m_expandAnimation->setDuration(EXPAND_DURATION);
-        m_expandAnimation->setStartValue(currentHeight);
-        m_expandAnimation->setEndValue(0);
+    if (startHeight == endHeight) {
+        // Already at the target height (e.g. collapsing content that has not
+        // opened yet): apply the final state instead of running a no-op animation.
+        onExpandAnimationFinished();
+        return;
     }
 
     m_expandAnimation->start();
+}
+
+void QtExpandableWalletCard::onExpandAnimationFinished() {
+    // Go by the animation's target rather than m_isExpanded, so this is also
+    // correct when toggleExpanded() calls it directly for a zero-distance animation.
+    if (m_expandAnimation->endValue().toInt() == 0) {
+        // Fully collapsed: hide the content so the layout stops reserving space.
+        m_expandedContent->setVisible(false);
+    } else {
+        // Fully expanded: lift the height limit so the content can grow on its
+        // own (token list, transaction history) without being measured again.
+        m_expandedContent->setMaximumHeight(QWIDGETSIZE_MAX);
+    }
+}
+
+int QtExpandableWalletCard::currentContentHeight() const {
+    if (m_expandedContent->isHidden()) {
+        return 0;
+    }
+
+    // While animating, the height limit is the animated height. Once an
+    // expansion has finished the limit is lifted and the real geometry applies.
+    const int heightLimit = m_expandedContent->maximumHeight();
+    return heightLimit == QWIDGETSIZE_MAX ? m_expandedContent->height() : heightLimit;
 }
 
 bool QtExpandableWalletCard::eventFilter(QObject* obj, QEvent* event) {
