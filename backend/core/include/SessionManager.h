@@ -9,24 +9,24 @@
 #include <vector>
 
 struct UserSession {
-    int userId;
+    int userId = -1;
     std::string username;
     std::string sessionId;
     std::chrono::steady_clock::time_point createdAt;
     std::chrono::steady_clock::time_point lastActivity;
     std::chrono::steady_clock::time_point expiresAt;
-    bool totpAuthenticated;
+    bool totpAuthenticated = false;
 
     struct WalletData {
         std::string btcAddress;
         std::string ltcAddress;
         std::string ethAddress;
-        double btcBalance;
-        double ltcBalance;
-        double ethBalance;
+        double btcBalance = 0.0;
+        double ltcBalance = 0.0;
+        double ethBalance = 0.0;
     } walletData;
 
-    bool isActive;
+    bool isActive = false;
 
     bool isExpired() const;
     bool isFullyAuthenticated() const;

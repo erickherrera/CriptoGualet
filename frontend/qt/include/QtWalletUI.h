@@ -35,6 +35,7 @@
 // Forward declarations
 class QtThemeManager;
 class QResizeEvent;
+class QShowEvent;
 class QMessageBox;
 class QtTokenImportDialog;
 class QtTokenListWidget;
@@ -98,6 +99,7 @@ class QtWalletUI : public QWidget {
 
   protected:
     void resizeEvent(QResizeEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;  // PHASE 3: Accessibility
     void hideEvent(QHideEvent* event) override;
 
@@ -308,4 +310,5 @@ class QtWalletUI : public QWidget {
     bool m_balanceVisible;
     bool m_mockMode;
     bool m_sendInProgress = false;
+    bool m_balanceFetchPending = false;
 };

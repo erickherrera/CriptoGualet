@@ -21,12 +21,14 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDebug>
+#include <QGuiApplication>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPointer>
 #include <QRunnable>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QStackedWidget>
 #include <QStatusBar>
 
@@ -76,11 +78,12 @@ CriptoGualetQt::CriptoGualetQt(QWidget* parent)
         m_themeManager = nullptr;
     }
 
-    // Set window to windowed fullscreen (maximized)
-    setWindowState(Qt::WindowMaximized);
-
-    // Ensure window is visible and properly positioned
-    setWindowFlags(Qt::Window);
+    // Ensure the main window starts fitted to the active display's available
+    // geometry (respecting macOS menu bar/Dock) while still allowing free resize.
+    setMinimumSize(640, 480);
+    if (QScreen* screen = QGuiApplication::primaryScreen()) {
+        setGeometry(screen->availableGeometry());
+    }
     setAttribute(Qt::WA_ShowWithoutActivating, false);
 
     // Initialize database and repositories
@@ -1104,7 +1107,7 @@ int main(int argc, char* argv[]) {
     CriptoGualetQt window;
 
     qDebug() << "Showing window...";
-    window.show();
+    window.showMaximized();
     window.raise();
     window.activateWindow();
 

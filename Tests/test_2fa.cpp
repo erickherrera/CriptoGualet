@@ -2,6 +2,7 @@
 #include "../backend/core/include/Crypto.h"
 #include "../backend/database/include/Database/DatabaseManager.h"
 #include "../backend/repository/include/Repository/UserRepository.h"
+#include "../backend/utils/include/QRGenerator.h"
 #include "TestUtils.h"
 #include <cassert>
 #include <chrono>
@@ -143,6 +144,17 @@ class TwoFactorAuthTests {
             Auth::ClearRateLimit("2fa_totp_user5");
             Auth::ClearRateLimit("2fa_totp_user6");
             Auth::ClearRateLimit("2fa_totp_user7");
+            Auth::ClearRateLimit("2fa_totp_user8");
+            Auth::ClearRateLimit("reg:2fa_totp_user8");
+            Auth::ClearRateLimit("totp:2fa_totp_user8");
+            Auth::ClearRateLimit("reauth:2fa_totp_user1");
+            Auth::ClearRateLimit("reauth:2fa_totp_user2");
+            Auth::ClearRateLimit("reauth:2fa_totp_user3");
+            Auth::ClearRateLimit("reauth:2fa_totp_user4");
+            Auth::ClearRateLimit("reauth:2fa_totp_user5");
+            Auth::ClearRateLimit("reauth:2fa_totp_user6");
+            Auth::ClearRateLimit("reauth:2fa_totp_user7");
+            Auth::ClearRateLimit("reauth:2fa_totp_user8");
 
             dbManager = &Database::DatabaseManager::getInstance();
             userRepo = std::make_unique<Repository::UserRepository>(*dbManager);
@@ -204,6 +216,34 @@ class TwoFactorAuthTests {
                           uri.find("secret=JBSWY3DP") != std::string::npos &&
                           uri.find("issuer=CriptoGualet") != std::string::npos;
             logTestResult("TOTP URI generation", passed);
+            allPassed &= passed;
+        }
+
+        // Test TOTP URI percent-encoding for special characters
+        {
+            std::string uri =
+                Crypto::GenerateTOTPUri("JBSWY3DP", "alice+test@example.com", "Cripto Gualet");
+            bool passed =
+                uri.find("otpauth://totp/Cripto%20Gualet:alice%2Btest%40example.com?") == 0 &&
+                uri.find("issuer=Cripto%20Gualet") != std::string::npos;
+            logTestResult("TOTP URI URL-encodes account and issuer", passed);
+            allPassed &= passed;
+        }
+
+        // Test QR code generation polarity (0 = black module, 255 = white module)
+        {
+            std::string uri = Crypto::GenerateTOTPUri("JBSWY3DP", "testuser", "CriptoGualet");
+            QR::QRData qrData;
+            bool generated = QR::GenerateQRCode(uri, qrData);
+            // Standard QR top-left 7x7 finder pattern has:
+            // (0,0) = dark, (1,1) = light, (2,2) = dark
+            bool passed = generated && qrData.width >= 21 && qrData.height == qrData.width &&
+                          qrData.data.size() == static_cast<size_t>(qrData.width) *
+                                                    static_cast<size_t>(qrData.height) &&
+                          qrData.data[0] < 128 &&
+                          qrData.data[static_cast<size_t>(qrData.width) + 1] >= 128 &&
+                          qrData.data[static_cast<size_t>(2) * qrData.width + 2] < 128;
+            logTestResult("QR code finder pattern uses dark=0, light=255 polarity", passed);
             allPassed &= passed;
         }
 
@@ -733,6 +773,67 @@ class TwoFactorAuthTests {
         return allPassed;
     }
 
+    bool testCancelTwoFactorSetup() {
+        std::cout << "\n=== Test 10: Cancel Pending 2FA Setup ===" << std::endl;
+
+        bool allPassed = true;
+
+        std::string testUsername = "2fa_totp_user8";
+        std::string testPassword = "TestP@ssw0rd8!";
+        std::vector<std::string> mnemonic;
+
+        auto registerResponse =
+            Auth::RegisterUserWithMnemonic(testUsername, testPassword, mnemonic);
+        if (!registerResponse.success()) {
+            logTestResult("Register user for cancel setup test", false);
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+        // Initiate setup and then cancel before confirming
+        Auth::TwoFactorSetupData setupData =
+            Auth::InitiateTwoFactorSetup(testUsername, testPassword);
+        if (!setupData.success) {
+            logTestResult("Initiate setup before cancel", false);
+            return false;
+        }
+
+        std::vector<uint8_t> cancelledSecret = Crypto::Base32Decode(setupData.secretBase32);
+        std::string codeForCancelledSecret = Crypto::GenerateTOTP(cancelledSecret);
+
+        {
+            bool cancelled = Auth::CancelTwoFactorSetup(testUsername);
+            logTestResult("Cancel pending 2FA setup succeeds", cancelled);
+            allPassed &= cancelled;
+        }
+
+        // Confirming with the cancelled secret's valid code must fail because pending secret was
+        // cleared
+        {
+            Auth::AuthResponse confirmResponse =
+                Auth::ConfirmTwoFactorSetup(testUsername, codeForCancelledSecret);
+            bool passed = !confirmResponse.success() && !Auth::IsTwoFactorEnabled(testUsername);
+            logTestResult("Reject confirmation after cancelled 2FA setup", passed);
+            allPassed &= passed;
+        }
+
+        // Re-initiate, confirm, and ensure CancelTwoFactorSetup does not disable active 2FA
+        {
+            Auth::TwoFactorSetupData newSetup =
+                Auth::InitiateTwoFactorSetup(testUsername, testPassword);
+            std::vector<uint8_t> newSecret = Crypto::Base32Decode(newSetup.secretBase32);
+            std::string validCode = Crypto::GenerateTOTP(newSecret);
+            Auth::AuthResponse confirmResp = Auth::ConfirmTwoFactorSetup(testUsername, validCode);
+            Auth::CancelTwoFactorSetup(testUsername);
+            bool passed =
+                newSetup.success && confirmResp.success() && Auth::IsTwoFactorEnabled(testUsername);
+            logTestResult("CancelTwoFactorSetup does not affect already-enabled 2FA", passed);
+            allPassed &= passed;
+        }
+
+        return allPassed;
+    }
+
     bool runAllTests() {
         bool allPassed = true;
 
@@ -745,6 +846,7 @@ class TwoFactorAuthTests {
         allPassed &= testBackupCodes();
         allPassed &= testRevealSeedRequiresTwoFactor();
         allPassed &= testLoginWithoutTwoFactor();
+        allPassed &= testCancelTwoFactorSetup();
 
         return allPassed;
     }

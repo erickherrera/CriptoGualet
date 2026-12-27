@@ -1507,7 +1507,7 @@ void QtTopCryptosPage::resizeEvent(QResizeEvent* event) {
 }
 
 void QtTopCryptosPage::updateScrollAreaWidth() {
-    if (m_scrollArea && m_leftSpacer && m_rightSpacer) {
+    if (m_scrollArea && m_leftSpacer && m_rightSpacer && m_centeringLayout) {
         int windowWidth = this->width();
         int windowHeight = this->height();
 
@@ -1515,29 +1515,34 @@ void QtTopCryptosPage::updateScrollAreaWidth() {
             return;
         }
 
+        m_scrollArea->setMinimumWidth(0);
+
         // Apply a 55% maximum width for large and ultra-wide screens
         // to keep content centered and readable in the user's focus area.
         if (windowWidth > 1200) {
-            int targetWidth = static_cast<int>(windowWidth * 0.55);
+            int targetWidth = qBound(qMin(660, windowWidth), static_cast<int>(windowWidth * 0.55),
+                                     windowWidth);
             m_scrollArea->setMaximumWidth(targetWidth);
-            m_scrollArea->setMinimumWidth(targetWidth);
 
-            // Enable spacers for centering
+            // Enable spacers for centering without locking minimumWidth
             m_leftSpacer->changeSize(0, 0, QSizePolicy::Expanding, QSizePolicy::Minimum);
             m_rightSpacer->changeSize(0, 0, QSizePolicy::Expanding, QSizePolicy::Minimum);
+            m_centeringLayout->setStretch(0, 1);
+            m_centeringLayout->setStretch(1, 1000);
+            m_centeringLayout->setStretch(2, 1);
         } else {
             // Full width on smaller screens
             m_scrollArea->setMaximumWidth(QWIDGETSIZE_MAX);
-            m_scrollArea->setMinimumWidth(0);
 
             // Disable spacers
             m_leftSpacer->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
             m_rightSpacer->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+            m_centeringLayout->setStretch(0, 0);
+            m_centeringLayout->setStretch(1, 1);
+            m_centeringLayout->setStretch(2, 0);
         }
 
         // Ensure layout is refreshed
-        if (m_centeringLayout) {
-            m_centeringLayout->invalidate();
-        }
+        m_centeringLayout->invalidate();
     }
 }

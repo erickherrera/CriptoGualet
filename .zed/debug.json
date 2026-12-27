@@ -1,0 +1,142 @@
+[
+  {
+    "label": "Debug: CriptoGualet Qt (macOS Debug)",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/out/build/macos-dbg/bin/CriptoGualetQt.app/Contents/MacOS/CriptoGualetQt",
+    "args": [],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "sourceLanguages": ["cpp"],
+    "build": {
+      "command": "cmake",
+      "args": ["--build", "--preset", "macos-dbg", "--target", "CriptoGualetQt", "--parallel"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    }
+  },
+  {
+    "label": "Debug: Current Test File (macOS Debug)",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/out/build/macos-dbg/bin/$ZED_STEM",
+    "args": [],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CI": "true"
+    },
+    "sourceLanguages": ["cpp"],
+    "build": {
+      "command": "cmake",
+      "args": ["--build", "--preset", "macos-dbg", "--target", "$ZED_STEM", "--parallel"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    }
+  },
+  {
+    "label": "Debug Test: test_session_consolidated",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/out/build/macos-dbg/bin/test_session_consolidated",
+    "args": [],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CI": "true"
+    },
+    "sourceLanguages": ["cpp"],
+    "build": {
+      "command": "cmake",
+      "args": ["--build", "--preset", "macos-dbg", "--target", "test_session_consolidated", "--parallel"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    }
+  },
+  {
+    "label": "Debug Test: test_repository_consolidated",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/out/build/macos-dbg/bin/test_repository_consolidated",
+    "args": [],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CI": "true"
+    },
+    "sourceLanguages": ["cpp"],
+    "build": {
+      "command": "cmake",
+      "args": ["--build", "--preset", "macos-dbg", "--target", "test_repository_consolidated", "--parallel"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    }
+  },
+  {
+    "label": "Debug Test: test_signing_robustness",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/out/build/macos-dbg/bin/test_signing_robustness",
+    "args": [],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CI": "true"
+    },
+    "sourceLanguages": ["cpp"],
+    "build": {
+      "command": "cmake",
+      "args": ["--build", "--preset", "macos-dbg", "--target", "test_signing_robustness", "--parallel"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    }
+  },
+  {
+    "label": "Debug Test: test_integration_sovereign",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/out/build/macos-dbg/bin/test_integration_sovereign",
+    "args": [],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CI": "true"
+    },
+    "sourceLanguages": ["cpp"],
+    "build": {
+      "command": "cmake",
+      "args": ["--build", "--preset", "macos-dbg", "--target", "test_integration_sovereign", "--parallel"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    }
+  },
+  {
+    "label": "Debug Test: test_crypto_policy",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/out/build/macos-dbg/bin/test_crypto_policy",
+    "args": [],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CI": "true"
+    },
+    "sourceLanguages": ["cpp"],
+    "build": {
+      "command": "cmake",
+      "args": ["--build", "--preset", "macos-dbg", "--target", "test_crypto_policy", "--parallel"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    }
+  },
+  {
+    "label": "Debug Test: test_database",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/out/build/macos-dbg/bin/test_database",
+    "args": [],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CI": "true"
+    },
+    "sourceLanguages": ["cpp"],
+    "build": {
+      "command": "cmake",
+      "args": ["--build", "--preset", "macos-dbg", "--target", "test_database", "--parallel"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    }
+  },
+  {
+    "label": "Attach: CriptoGualet Qt (Running Process)",
+    "adapter": "CodeLLDB",
+    "request": "attach",
+    "program": "$ZED_WORKTREE_ROOT/out/build/macos-dbg/bin/CriptoGualetQt.app/Contents/MacOS/CriptoGualetQt",
+    "sourceLanguages": ["cpp"]
+  }
+]

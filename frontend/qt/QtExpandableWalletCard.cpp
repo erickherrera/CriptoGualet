@@ -15,7 +15,6 @@
 QtExpandableWalletCard::QtExpandableWalletCard(QtThemeManager* themeManager, QWidget* parent)
     : QFrame(parent),
       m_themeManager(themeManager),
-      m_isExpanded(false),
       m_networkManager(new QNetworkAccessManager(this)),
       m_collapsedHeader(nullptr),
       m_cryptoLogo(nullptr),
@@ -26,9 +25,15 @@ QtExpandableWalletCard::QtExpandableWalletCard(QtThemeManager* themeManager, QWi
       m_sendButton(nullptr),
       m_receiveButton(nullptr),
       m_tokenListWidget(nullptr),
+      m_historyHeader(nullptr),
       m_historyTitleLabel(nullptr),
+      m_historyExpandIndicator(nullptr),
+      m_historyContent(nullptr),
       m_historyText(nullptr),
       m_expandAnimation(nullptr),
+      m_historyExpandAnimation(nullptr),
+      m_isExpanded(false),
+      m_isHistoryExpanded(false),
       m_cryptoSymbol() {
     setupUI();
 
@@ -40,6 +45,12 @@ QtExpandableWalletCard::QtExpandableWalletCard(QtThemeManager* themeManager, QWi
     m_expandAnimation->setEasingCurve(QEasingCurve::OutCubic);
     connect(m_expandAnimation, &QPropertyAnimation::finished, this,
             &QtExpandableWalletCard::onExpandAnimationFinished);
+
+    m_historyExpandAnimation = new QPropertyAnimation(m_historyContent, "maximumHeight", this);
+    m_historyExpandAnimation->setDuration(EXPAND_DURATION);
+    m_historyExpandAnimation->setEasingCurve(QEasingCurve::OutCubic);
+    connect(m_historyExpandAnimation, &QPropertyAnimation::finished, this,
+            &QtExpandableWalletCard::onHistoryExpandAnimationFinished);
 
     applyTheme();
 
@@ -101,20 +112,24 @@ void QtExpandableWalletCard::setupUI() {
     // Balance container
     QWidget* balanceContainer = new QWidget(m_collapsedHeader);
     balanceContainer->setObjectName("balanceContainer");
+    balanceContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     QVBoxLayout* balanceLayout = new QVBoxLayout(balanceContainer);
     balanceLayout->setContentsMargins(0, 0, 0, 0);
     balanceLayout->setSpacing(2);
 
     m_cryptoName = new QLabel("BITCOIN", balanceContainer);
     m_cryptoName->setObjectName("cryptoName");
+    m_cryptoName->setMinimumWidth(0);
+    m_cryptoName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     balanceLayout->addWidget(m_cryptoName);
 
     m_balanceLabel = new QLabel("0.00000000 BTC", balanceContainer);
     m_balanceLabel->setObjectName("balanceAmount");
+    m_balanceLabel->setMinimumWidth(0);
+    m_balanceLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     balanceLayout->addWidget(m_balanceLabel);
 
-    collapsedLayout->addWidget(balanceContainer);
-    collapsedLayout->addStretch();
+    collapsedLayout->addWidget(balanceContainer, 1);
 
     // Expand indicator
     m_expandIndicator = new QLabel("⌄", m_collapsedHeader);
@@ -164,22 +179,53 @@ void QtExpandableWalletCard::setupUI() {
         expandedLayout->addWidget(m_tokenListWidget);
     }
 
-    // Transaction history section
+    // Transaction history section (collapsible; starts unexpanded)
     QWidget* historySection = new QWidget(m_expandedContent);
     historySection->setObjectName("historySection");
     QVBoxLayout* historyLayout = new QVBoxLayout(historySection);
-    historyLayout->setContentsMargins(15, 15, 15, 15);
-    historyLayout->setSpacing(10);
+    historyLayout->setContentsMargins(8, 8, 8, 8);
+    historyLayout->setSpacing(0);
 
-    m_historyTitleLabel = new QLabel("Transaction History", historySection);
+    m_historyHeader = new QWidget(historySection);
+    m_historyHeader->setObjectName("historyHeader");
+    m_historyHeader->setCursor(Qt::PointingHandCursor);
+    m_historyHeader->installEventFilter(this);
+
+    QHBoxLayout* historyHeaderLayout = new QHBoxLayout(m_historyHeader);
+    historyHeaderLayout->setContentsMargins(8, 6, 8, 6);
+    historyHeaderLayout->setSpacing(8);
+
+    m_historyTitleLabel = new QLabel("Transaction History", m_historyHeader);
     m_historyTitleLabel->setObjectName("historyTitle");
-    historyLayout->addWidget(m_historyTitleLabel);
+    historyHeaderLayout->addWidget(m_historyTitleLabel);
 
-    m_historyText = new QTextEdit(historySection);
+    historyHeaderLayout->addStretch(1);
+
+    m_historyExpandIndicator = new QLabel("⌄", m_historyHeader);
+    m_historyExpandIndicator->setObjectName("historyExpandIndicator");
+    historyHeaderLayout->addWidget(m_historyExpandIndicator);
+
+    historyLayout->addWidget(m_historyHeader);
+
+    m_historyContent = new QWidget(historySection);
+    m_historyContent->setObjectName("historyContent");
+    // Same height-clamping reveal pattern as m_expandedContent so the parent
+    // card and scroll area grow and shrink smoothly with the transaction history.
+    m_historyContent->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_historyContent->setVisible(false);
+
+    QVBoxLayout* historyContentLayout = new QVBoxLayout(m_historyContent);
+    historyContentLayout->setContentsMargins(4, 10, 4, 4);
+    historyContentLayout->setSpacing(0);
+
+    m_historyText = new QTextEdit(m_historyContent);
     m_historyText->setReadOnly(true);
     m_historyText->setObjectName("historyText");
     m_historyText->setMinimumHeight(150);
-    historyLayout->addWidget(m_historyText);
+    m_historyText->setHtml("No transactions yet.");
+    historyContentLayout->addWidget(m_historyText);
+
+    historyLayout->addWidget(m_historyContent);
 
     expandedLayout->addWidget(historySection);
 
@@ -381,6 +427,23 @@ void QtExpandableWalletCard::toggleExpanded() {
     // closed height first.
     m_expandAnimation->stop();
     const int startHeight = currentContentHeight();
+
+    if (m_isExpanded) {
+        if (startHeight == 0) {
+            // Opening from collapsed: always start with transaction history unexpanded.
+            collapseHistoryImmediately();
+        } else if (m_isHistoryExpanded && m_historyContent) {
+            // Re-expanding mid-collapse: release any clamped history height from an
+            // interrupted history animation so the target height is complete.
+            m_historyContent->setMaximumHeight(QWIDGETSIZE_MAX);
+        } else {
+            collapseHistoryImmediately();
+        }
+    } else if (m_historyExpandAnimation) {
+        // Freeze any in-flight history animation while the wallet card collapses.
+        m_historyExpandAnimation->stop();
+    }
+
     const int endHeight = m_isExpanded ? m_expandedContent->sizeHint().height() : 0;
 
     m_expandAnimation->setStartValue(startHeight);
@@ -406,13 +469,58 @@ void QtExpandableWalletCard::onExpandAnimationFinished() {
     // Go by the animation's target rather than m_isExpanded, so this is also
     // correct when toggleExpanded() calls it directly for a zero-distance animation.
     if (m_expandAnimation->endValue().toInt() == 0) {
-        // Fully collapsed: hide the content so the layout stops reserving space.
+        // Fully collapsed: hide the content so the layout stops reserving space,
+        // and reset transaction history to unexpanded for the next time the wallet opens.
         m_expandedContent->setVisible(false);
+        collapseHistoryImmediately();
     } else {
         // Fully expanded: lift the height limit so the content can grow on its
         // own (token list, transaction history) without being measured again.
         m_expandedContent->setMaximumHeight(QWIDGETSIZE_MAX);
     }
+}
+
+void QtExpandableWalletCard::toggleHistoryExpanded() {
+    if (!m_isExpanded || !m_historyContent || !m_historyExpandAnimation) {
+        return;
+    }
+
+    if (m_expandAnimation && m_expandAnimation->state() == QAbstractAnimation::Running) {
+        m_expandAnimation->stop();
+        m_expandedContent->setMaximumHeight(QWIDGETSIZE_MAX);
+    }
+
+    m_isHistoryExpanded = !m_isHistoryExpanded;
+
+    if (m_historyExpandIndicator) {
+        m_historyExpandIndicator->setText(m_isHistoryExpanded ? "⌃" : "⌄");
+    }
+
+    m_historyExpandAnimation->stop();
+    const int startHeight = currentHistoryHeight();
+    const int endHeight = m_isHistoryExpanded ? m_historyContent->sizeHint().height() : 0;
+
+    m_historyExpandAnimation->setStartValue(startHeight);
+    m_historyExpandAnimation->setEndValue(endHeight);
+
+    if (m_isHistoryExpanded) {
+        m_historyContent->setMaximumHeight(startHeight);
+        m_historyContent->setVisible(true);
+    }
+
+    if (startHeight == endHeight) {
+        onHistoryExpandAnimationFinished();
+        return;
+    }
+
+    m_historyExpandAnimation->start();
+}
+
+void QtExpandableWalletCard::onHistoryExpandAnimationFinished() {
+    if (m_historyExpandAnimation->endValue().toInt() == 0) {
+        m_historyContent->setVisible(false);
+    }
+    m_historyContent->setMaximumHeight(QWIDGETSIZE_MAX);
 }
 
 int QtExpandableWalletCard::currentContentHeight() const {
@@ -426,10 +534,39 @@ int QtExpandableWalletCard::currentContentHeight() const {
     return heightLimit == QWIDGETSIZE_MAX ? m_expandedContent->height() : heightLimit;
 }
 
+int QtExpandableWalletCard::currentHistoryHeight() const {
+    if (!m_historyContent || m_historyContent->isHidden()) {
+        return 0;
+    }
+
+    const int heightLimit = m_historyContent->maximumHeight();
+    return heightLimit == QWIDGETSIZE_MAX ? m_historyContent->height() : heightLimit;
+}
+
+void QtExpandableWalletCard::collapseHistoryImmediately() {
+    if (m_historyExpandAnimation) {
+        m_historyExpandAnimation->stop();
+    }
+    m_isHistoryExpanded = false;
+    if (m_historyExpandIndicator) {
+        m_historyExpandIndicator->setText("⌄");
+    }
+    if (m_historyContent) {
+        m_historyContent->setVisible(false);
+        m_historyContent->setMaximumHeight(QWIDGETSIZE_MAX);
+    }
+}
+
 bool QtExpandableWalletCard::eventFilter(QObject* obj, QEvent* event) {
-    if (obj == m_collapsedHeader && event->type() == QEvent::MouseButtonPress) {
-        toggleExpanded();
-        return true;
+    if (event->type() == QEvent::MouseButtonPress) {
+        if (obj == m_collapsedHeader) {
+            toggleExpanded();
+            return true;
+        }
+        if (obj == m_historyHeader) {
+            toggleHistoryExpanded();
+            return true;
+        }
     }
     return QFrame::eventFilter(obj, event);
 }
@@ -507,7 +644,19 @@ void QtExpandableWalletCard::updateStyles() {
       background-color: %5;
       border: 1px solid %6;
       border-radius: 12px;
-      padding: 8px;
+      padding: 4px;
+    }
+    QWidget#historyHeader {
+      background-color: transparent;
+      border: none;
+      border-radius: 8px;
+    }
+    QWidget#historyHeader:hover {
+      background-color: %3;
+    }
+    QWidget#historyContent {
+      background-color: transparent;
+      border: none;
     }
   )")
             .arg(surface)                                   // %1 - card background
@@ -621,6 +770,19 @@ void QtExpandableWalletCard::updateStyles() {
                                     .arg(text);
     if (m_historyTitleLabel)
         m_historyTitleLabel->setStyleSheet(historyTitleStyle);
+
+    // History expand indicator styling
+    QString historyIndicatorStyle = QString(R"(
+    QLabel#historyExpandIndicator {
+      color: %1;
+      font-size: 16px;
+      font-weight: bold;
+      background-color: transparent;
+    }
+  )")
+                                        .arg(accent);
+    if (m_historyExpandIndicator)
+        m_historyExpandIndicator->setStyleSheet(historyIndicatorStyle);
 
     // History text area styling - modern and clean
     QString historyBgColor = m_themeManager->backgroundColor().name();

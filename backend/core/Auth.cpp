@@ -2078,10 +2078,17 @@ TwoFactorSetupData InitiateTwoFactorSetup(const std::string& username,
         return result;
     }
 
+    if (IsRateLimited("reauth:" + username)) {
+        result.errorMessage =
+            "Too many failed attempts. Please wait 10 minutes before trying again.";
+        return result;
+    }
+
     try {
         // Verify password first
         auto authResult = GetUserRepo()->authenticateUser(username, password);
         if (!authResult.success) {
+            RecordFailedAttempt("reauth:" + username);
             result.errorMessage = "Invalid password.";
             return result;
         }
@@ -2120,6 +2127,7 @@ TwoFactorSetupData InitiateTwoFactorSetup(const std::string& username,
             return result;
         }
 
+        ClearRateLimit("reauth:" + username);
         result.secretBase32 = secretBase32;
         result.otpauthUri = otpauthUri;
         result.success = true;
@@ -2129,6 +2137,23 @@ TwoFactorSetupData InitiateTwoFactorSetup(const std::string& username,
         // SECURITY: Do not expose internal error details to UI
         result.errorMessage = "An unexpected error occurred during 2FA setup.";
         return result;
+    }
+}
+
+bool CancelTwoFactorSetup(const std::string& username) {
+    if (username.empty() || !InitializeDatabase() || !GetUserRepo()) {
+        return false;
+    }
+
+    try {
+        auto& dbManager = Database::DatabaseManager::getInstance();
+        std::string updateSQL =
+            "UPDATE users SET totp_secret_pending = NULL WHERE username = ? AND totp_enabled = ?";
+        auto dbResult =
+            dbManager.executeQuery(updateSQL, {username, std::to_string(TOTP_DISABLED)});
+        return dbResult.success;
+    } catch (const std::exception&) {
+        return false;
     }
 }
 

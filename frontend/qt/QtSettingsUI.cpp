@@ -5,6 +5,7 @@
 #include "../../backend/repository/include/Repository/UserRepository.h"
 #include "../../backend/repository/include/Repository/WalletRepository.h"
 #include "../../backend/utils/include/QRGenerator.h"
+#include "../../backend/utils/include/SharedTypes.h"
 #include "QtPasswordConfirmDialog.h"
 #include "QtThemeManager.h"
 #include <QTimer>
@@ -14,43 +15,164 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QEventLoop>
-#include <QFormLayout>
 #include <QFutureWatcher>
 #include <QGraphicsDropShadowEffect>
 #include <QGroupBox>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPen>
 #include <QPixmap>
+#include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QScreen>
 #include <QScrollArea>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QVariant>
+#include <algorithm>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <vector>
 
-extern std::string g_currentUser;
-
 namespace {
+std::string getCurrentUsername() {
+    std::lock_guard<std::mutex> lock(g_usersMutex);
+    return g_currentUser;
+}
+
+QImage renderQRCodeImage(const QR::QRData& qrData, int targetSize = 220) {
+    if (qrData.width <= 0 || qrData.height <= 0 ||
+        qrData.data.size() <
+            static_cast<size_t>(qrData.width) * static_cast<size_t>(qrData.height)) {
+        return QImage();
+    }
+
+    // Standard QR quiet zone of 4 modules around the matrix ensures reliable scanning
+    // on both dark and light themes.
+    constexpr int kQuietZoneModules = 4;
+    const int totalWidth = qrData.width + 2 * kQuietZoneModules;
+    const int totalHeight = qrData.height + 2 * kQuietZoneModules;
+    const int scale = std::max(1, targetSize / std::max(totalWidth, totalHeight));
+
+    QImage qrImage(totalWidth * scale, totalHeight * scale, QImage::Format_RGB32);
+    qrImage.fill(Qt::white);
+
+    for (int y = 0; y < qrData.height; ++y) {
+        for (int x = 0; x < qrData.width; ++x) {
+            // QRGenerator stores 0 = black module, 255 = white module.
+            const bool isDarkModule = qrData.data[static_cast<size_t>(y) * qrData.width + x] < 128;
+            if (isDarkModule) {
+                const int px = (x + kQuietZoneModules) * scale;
+                const int py = (y + kQuietZoneModules) * scale;
+                for (int sy = 0; sy < scale; ++sy) {
+                    for (int sx = 0; sx < scale; ++sx) {
+                        qrImage.setPixel(px + sx, py + sy, qRgb(0, 0, 0));
+                    }
+                }
+            }
+        }
+    }
+
+    return qrImage;
+}
+
 constexpr const char* kSettingsProviderTypeKey = "btc.provider";
 constexpr const char* kSettingsRpcUrlKey = "btc.rpc.url";
 constexpr const char* kSettingsRpcUsernameKey = "btc.rpc.username";
 constexpr const char* kSettingsRpcPasswordKey = "btc.rpc.password";
 constexpr const char* kSettingsRpcAllowInsecureKey = "btc.rpc.allow_insecure";
 constexpr const char* kSettingsProviderFallbackKey = "btc.provider.fallback";
+
+QIcon createThemeSwatchIcon(const QColor& bgColor, const QColor& accentColor,
+                            const QColor& borderColor) {
+    constexpr int kSize = 32;
+    QPixmap pixmap(kSize, kSize);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    const QRectF bounds(2.0, 2.0, kSize - 4.0, kSize - 4.0);
+    QPainterPath clipPath;
+    clipPath.addRoundedRect(bounds, 7.0, 7.0);
+
+    painter.save();
+    painter.setClipPath(clipPath);
+    painter.fillRect(QRectF(bounds.left(), bounds.top(), bounds.width() / 2.0, bounds.height()),
+                     bgColor);
+    painter.fillRect(QRectF(bounds.left() + bounds.width() / 2.0, bounds.top(),
+                            bounds.width() / 2.0, bounds.height()),
+                     accentColor);
+    painter.restore();
+
+    painter.setPen(QPen(borderColor, 2.0));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(bounds, 7.0, 7.0);
+
+    return QIcon(pixmap);
+}
+
+class ThemeComboBox : public QComboBox {
+  public:
+    explicit ThemeComboBox(QtThemeManager* themeManager, QWidget* parent = nullptr)
+        : QComboBox(parent), m_themeManager(themeManager) {
+    }
+
+  protected:
+    void paintEvent(QPaintEvent* event) override {
+        QComboBox::paintEvent(event);
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+
+        const bool highlighted = underMouse() || hasFocus() || (view() && view()->isVisible());
+        QColor chevronColor = palette().color(QPalette::Text);
+        if (m_themeManager) {
+            chevronColor =
+                highlighted ? m_themeManager->accentColor() : m_themeManager->textColor();
+        }
+
+        const qreal cx = width() - 18.0;
+        const qreal cy = height() / 2.0;
+        const bool popupOpen = view() && view()->isVisible();
+
+        QPainterPath chevron;
+        if (popupOpen) {
+            chevron.moveTo(cx - 4.5, cy + 2.0);
+            chevron.lineTo(cx, cy - 2.5);
+            chevron.lineTo(cx + 4.5, cy + 2.0);
+        } else {
+            chevron.moveTo(cx - 4.5, cy - 2.0);
+            chevron.lineTo(cx, cy + 2.5);
+            chevron.lineTo(cx + 4.5, cy - 2.0);
+        }
+
+        painter.setPen(QPen(chevronColor, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(chevron);
+    }
+
+  private:
+    QtThemeManager* m_themeManager;
+};
 }  // namespace
 
 QtSettingsUI::QtSettingsUI(QWidget* parent)
@@ -62,6 +184,11 @@ QtSettingsUI::QtSettingsUI(QWidget* parent)
       m_rightSpacer(nullptr),
       m_scrollArea(nullptr),
       m_centerContainer(nullptr),
+      m_titleLabel(nullptr),
+      m_appearanceTitleLabel(nullptr),
+      m_appearanceDescriptionLabel(nullptr),
+      m_walletPlaceholder(nullptr),
+      m_themeSelector(nullptr),
       m_2FATitleLabel(nullptr),
       m_2FAStatusLabel(nullptr),
       m_enable2FAButton(nullptr),
@@ -176,19 +303,51 @@ void QtSettingsUI::setupUI() {
 
     // Theme Settings Group
     QGroupBox* themeGroup = new QGroupBox("Appearance", m_centerContainer);
-    QFormLayout* themeLayout = new QFormLayout(themeGroup);
-    themeLayout->setContentsMargins(15, 15, 15, 15);
-    themeLayout->setSpacing(10);
+    themeGroup->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    QVBoxLayout* themeLayout = new QVBoxLayout(themeGroup);
+    themeLayout->setContentsMargins(15, 18, 15, 15);
+    themeLayout->setSpacing(8);
 
-    // Theme selector
-    QLabel* themeLabel = new QLabel("Theme:", m_centerContainer);
-    themeLabel->setStyleSheet("QLabel { background-color: transparent; }");
+    m_appearanceTitleLabel = new QLabel("Color Theme", themeGroup);
+    m_appearanceTitleLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    m_appearanceTitleLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    themeLayout->addWidget(m_appearanceTitleLabel);
 
-    m_themeSelector = new QComboBox(m_centerContainer);
-    m_themeSelector->addItem("Dark - Blue", static_cast<int>(ThemeType::DARK));
-    m_themeSelector->addItem("Light - Blue", static_cast<int>(ThemeType::LIGHT));
-    m_themeSelector->addItem("Dark - Purple", static_cast<int>(ThemeType::CRYPTO_DARK));
-    m_themeSelector->addItem("Light - Purple", static_cast<int>(ThemeType::CRYPTO_LIGHT));
+    m_appearanceDescriptionLabel = new QLabel(
+        "Choose a light or dark color scheme. Changes apply immediately across all screens.",
+        themeGroup);
+    m_appearanceDescriptionLabel->setProperty("class", "subtitle");
+    m_appearanceDescriptionLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    m_appearanceDescriptionLabel->setWordWrap(true);
+    m_appearanceDescriptionLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    themeLayout->addWidget(m_appearanceDescriptionLabel);
+
+    // Theme selector button (left-aligned to match section action controls)
+    m_themeSelector = new ThemeComboBox(m_themeManager, themeGroup);
+    m_themeSelector->setObjectName("themeSelector");
+    m_themeSelector->setCursor(Qt::PointingHandCursor);
+    m_themeSelector->setIconSize(QSize(16, 16));
+    m_themeSelector->setMinimumWidth(220);
+    m_themeSelector->setMaximumWidth(260);
+    m_themeSelector->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+
+    auto* themeListView = new QListView(m_themeSelector);
+    themeListView->setCursor(Qt::PointingHandCursor);
+    m_themeSelector->setView(themeListView);
+
+    m_themeSelector->addItem(
+        createThemeSwatchIcon(QColor(15, 23, 42), QColor(59, 130, 246), QColor(100, 116, 139)),
+        "Dark - Blue", static_cast<int>(ThemeType::DARK));
+    m_themeSelector->addItem(
+        createThemeSwatchIcon(QColor(255, 255, 255), QColor(59, 130, 246), QColor(148, 163, 184)),
+        "Light - Blue", static_cast<int>(ThemeType::LIGHT));
+    m_themeSelector->addItem(
+        createThemeSwatchIcon(QColor(9, 9, 11), QColor(168, 85, 247), QColor(63, 63, 70)),
+        "Dark - Purple", static_cast<int>(ThemeType::CRYPTO_DARK));
+    m_themeSelector->addItem(
+        createThemeSwatchIcon(QColor(255, 255, 255), QColor(168, 85, 247), QColor(161, 161, 170)),
+        "Light - Purple", static_cast<int>(ThemeType::CRYPTO_LIGHT));
+
     ThemeType currentTheme = m_themeManager->getCurrentTheme();
     m_themeSelector->setCurrentIndex(m_themeSelector->findData(static_cast<int>(currentTheme)));
 
@@ -198,7 +357,12 @@ void QtSettingsUI::setupUI() {
                 emit themeChangeRequested(static_cast<ThemeType>(themeValue));
             });
 
-    themeLayout->addRow(themeLabel, m_themeSelector);
+    QHBoxLayout* themeControlLayout = new QHBoxLayout();
+    themeControlLayout->setContentsMargins(0, 4, 0, 0);
+    themeControlLayout->setSpacing(0);
+    themeControlLayout->addWidget(m_themeSelector);
+    themeControlLayout->addStretch();
+    themeLayout->addLayout(themeControlLayout);
 
     m_mainLayout->addWidget(themeGroup);
 
@@ -917,7 +1081,7 @@ void QtSettingsUI::resizeEvent(QResizeEvent* event) {
 }
 
 void QtSettingsUI::updateScrollAreaWidth() {
-    if (m_scrollArea && m_leftSpacer && m_rightSpacer) {
+    if (m_scrollArea && m_leftSpacer && m_rightSpacer && m_centeringLayout) {
         int windowWidth = this->width();
         int windowHeight = this->height();
 
@@ -925,30 +1089,35 @@ void QtSettingsUI::updateScrollAreaWidth() {
             return;
         }
 
+        m_scrollArea->setMinimumWidth(0);
+
         // Apply a 55% maximum width for large and ultra-wide screens
         // to keep content centered and readable in the user's focus area.
         if (windowWidth > 1200) {
-            int targetWidth = static_cast<int>(windowWidth * 0.55);
+            int targetWidth =
+                qBound(qMin(660, windowWidth), static_cast<int>(windowWidth * 0.55), windowWidth);
             m_scrollArea->setMaximumWidth(targetWidth);
-            m_scrollArea->setMinimumWidth(targetWidth);
 
-            // Enable spacers for centering
+            // Enable spacers for centering without locking minimumWidth
             m_leftSpacer->changeSize(0, 0, QSizePolicy::Expanding, QSizePolicy::Minimum);
             m_rightSpacer->changeSize(0, 0, QSizePolicy::Expanding, QSizePolicy::Minimum);
+            m_centeringLayout->setStretch(0, 1);
+            m_centeringLayout->setStretch(1, 1000);
+            m_centeringLayout->setStretch(2, 1);
         } else {
             // Full width on smaller screens
             m_scrollArea->setMaximumWidth(QWIDGETSIZE_MAX);
-            m_scrollArea->setMinimumWidth(0);
 
             // Disable spacers
             m_leftSpacer->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
             m_rightSpacer->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+            m_centeringLayout->setStretch(0, 0);
+            m_centeringLayout->setStretch(1, 1);
+            m_centeringLayout->setStretch(2, 0);
         }
 
         // Ensure layout is refreshed
-        if (m_centeringLayout) {
-            m_centeringLayout->invalidate();
-        }
+        m_centeringLayout->invalidate();
     }
 }
 
@@ -1044,6 +1213,15 @@ void QtSettingsUI::updateStyles() {
     QString labelTitleStyle =
         QString("QLabel { color: %1; background-color: transparent; }").arg(textColor);
 
+    if (m_appearanceTitleLabel) {
+        m_appearanceTitleLabel->setStyleSheet(
+            QString("QLabel { color: %1; font-size: 16px; font-weight: 600; "
+                    "background-color: transparent; }")
+                .arg(textColor));
+    }
+    if (m_appearanceDescriptionLabel) {
+        m_appearanceDescriptionLabel->setStyleSheet(labelSubtitleStyle);
+    }
     if (m_2FATitleLabel) {
         m_2FATitleLabel->setStyleSheet(labelTitleStyle);
         m_2FATitleLabel->setFont(m_themeManager->titleFont());
@@ -1094,39 +1272,63 @@ void QtSettingsUI::updateStyles() {
     }
 
     // Combo box styling
+    const QColor accentQColor = m_themeManager->accentColor();
+    const QString comboHoverTint = QString("rgba(%1, %2, %3, 28)")
+                                       .arg(accentQColor.red())
+                                       .arg(accentQColor.green())
+                                       .arg(accentQColor.blue());
     QString comboBoxStyle = QString(R"(
         QComboBox {
             background-color: %1;
             color: %2;
             border: 2px solid %3;
-            border-radius: 6px;
-            padding: 8px 12px;
+            border-radius: 8px;
+            padding: 8px 34px 8px 12px;
             min-width: 200px;
+            font-weight: 500;
         }
-        QComboBox:focus {
+        QComboBox:hover {
+            background-color: %5;
+            border-color: %4;
+        }
+        QComboBox:focus, QComboBox:on {
             border-color: %4;
         }
         QComboBox::drop-down {
+            subcontrol-origin: padding;
+            subcontrol-position: top right;
+            width: 32px;
             border: none;
+            background: transparent;
         }
         QComboBox::down-arrow {
             image: none;
-            border-left: 5px solid transparent;
-            border-right: 5px solid transparent;
-            border-top: 5px solid %2;
-            margin-right: 8px;
+            border: none;
+            width: 0px;
+            height: 0px;
         }
         QComboBox QAbstractItemView {
-            background-color: %1;
+            background-color: %6;
             color: %2;
             border: 1px solid %3;
+            border-radius: 8px;
+            padding: 4px;
+            outline: none;
             selection-background-color: %4;
+            selection-color: #ffffff;
+        }
+        QComboBox QAbstractItemView::item {
+            padding: 8px 12px;
+            min-height: 24px;
+            border-radius: 6px;
         }
     )")
-                                .arg(surfaceColor)
+                                .arg(bgColor)
                                 .arg(textColor)
                                 .arg(secondaryColor)
-                                .arg(accentColor);
+                                .arg(accentColor)
+                                .arg(comboHoverTint)
+                                .arg(surfaceColor);
 
     if (m_themeSelector) {
         m_themeSelector->setStyleSheet(comboBoxStyle);
@@ -1244,7 +1446,8 @@ void QtSettingsUI::updateStyles() {
 }
 
 void QtSettingsUI::update2FAStatus() {
-    if (g_currentUser.empty()) {
+    const std::string currentUser = getCurrentUsername();
+    if (currentUser.empty()) {
         if (m_2FAStatusLabel) {
             m_2FAStatusLabel->setText("Please sign in to manage 2FA settings.");
         }
@@ -1255,7 +1458,7 @@ void QtSettingsUI::update2FAStatus() {
         return;
     }
 
-    const Auth::TwoFactorStatus status = Auth::GetTwoFactorStatus(g_currentUser);
+    const Auth::TwoFactorStatus status = Auth::GetTwoFactorStatus(currentUser);
 
     if (status == Auth::TwoFactorStatus::ERROR_STATUS) {
         if (m_2FAStatusLabel) {
@@ -1652,166 +1855,385 @@ void QtSettingsUI::onImportHardwareXpub() {
 }
 
 void QtSettingsUI::onEnable2FAClicked() {
-    if (g_currentUser.empty()) {
+    const std::string currentUser = getCurrentUsername();
+    if (currentUser.empty()) {
         QMessageBox::warning(this, "Not Signed In", "Please sign in to manage 2FA settings.");
         return;
     }
 
     // Step 1: Password confirmation dialog
-    QtPasswordConfirmDialog passwordDialog(QString::fromStdString(g_currentUser),
+    QtPasswordConfirmDialog passwordDialog(QString::fromStdString(currentUser),
                                            "Enable Two-Factor Authentication",
                                            "Please enter your password to enable 2FA:", this);
 
-    if (passwordDialog.exec() == QDialog::Accepted && passwordDialog.isConfirmed()) {
-        QString password = passwordDialog.getPassword();
+    if (passwordDialog.exec() != QDialog::Accepted || !passwordDialog.isConfirmed()) {
+        return;
+    }
 
-        // Step 2: Generate TOTP secret and get QR code URI
-        Auth::TwoFactorSetupData setupData =
-            Auth::InitiateTwoFactorSetup(g_currentUser, password.toStdString());
+    // Step 2: Generate TOTP secret and get QR code URI, then wipe local password copies
+    QString password = passwordDialog.getPassword();
+    std::string passwordStd = password.toStdString();
+    Auth::TwoFactorSetupData setupData = Auth::InitiateTwoFactorSetup(currentUser, passwordStd);
+    password.fill(QChar('\0'));
+    password.clear();
+    std::fill(passwordStd.begin(), passwordStd.end(), '\0');
+    passwordStd.clear();
 
-        if (!setupData.success) {
-            QMessageBox::warning(this, "Error",
-                                 QString("Failed to initialize 2FA: %1")
-                                     .arg(QString::fromStdString(setupData.errorMessage)));
+    if (!setupData.success) {
+        QMessageBox::warning(this, "Error",
+                             QString("Failed to initialize 2FA: %1")
+                                 .arg(QString::fromStdString(setupData.errorMessage)));
+        return;
+    }
+
+    const QString bgColor = m_themeManager->backgroundColor().name();
+    const QString surfaceColor = m_themeManager->surfaceColor().name();
+    const QString textColor = m_themeManager->textColor().name();
+    const QString subtitleColor = m_themeManager->subtitleColor().name();
+    const QString secondaryColor = m_themeManager->secondaryColor().name();
+    const QString accentColor = m_themeManager->accentColor().name();
+    const QString errorColor = m_themeManager->errorColor().name();
+    const QString successColor = m_themeManager->successColor().name();
+
+    // Step 3: Show themed QR code + inline verification dialog
+    QDialog setupDialog(this);
+    setupDialog.setWindowTitle("Set Up Two-Factor Authentication");
+    setupDialog.setModal(true);
+    setupDialog.setMinimumWidth(440);
+    setupDialog.setStyleSheet(
+        QString("QDialog { background-color: %1; color: %2; }").arg(bgColor, textColor));
+
+    QVBoxLayout* layout = new QVBoxLayout(&setupDialog);
+    layout->setSpacing(14);
+    layout->setContentsMargins(24, 24, 24, 24);
+
+    QLabel* titleLabel = new QLabel("Set Up Authenticator App", &setupDialog);
+    titleLabel->setAlignment(Qt::AlignCenter);
+    titleLabel->setStyleSheet(
+        QString("QLabel { color: %1; font-size: 18px; font-weight: 700; background: transparent; }")
+            .arg(textColor));
+    layout->addWidget(titleLabel);
+
+    QLabel* instructionsLabel = new QLabel(
+        "Scan this QR code with your authenticator app "
+        "(Google Authenticator, Authy, Microsoft Authenticator, etc.).",
+        &setupDialog);
+    instructionsLabel->setAlignment(Qt::AlignCenter);
+    instructionsLabel->setWordWrap(true);
+    instructionsLabel->setStyleSheet(
+        QString("QLabel { color: %1; font-size: 13px; background: transparent; }")
+            .arg(subtitleColor));
+    layout->addWidget(instructionsLabel);
+
+    // QR Code inside a white framed container for high-contrast scanning on dark themes
+    QFrame* qrFrame = new QFrame(&setupDialog);
+    qrFrame->setStyleSheet(
+        QString("QFrame { background-color: #ffffff; border: 1px solid %1; border-radius: 12px; }")
+            .arg(secondaryColor));
+    QVBoxLayout* qrFrameLayout = new QVBoxLayout(qrFrame);
+    qrFrameLayout->setContentsMargins(10, 10, 10, 10);
+    qrFrameLayout->setAlignment(Qt::AlignCenter);
+
+    QLabel* qrLabel = new QLabel(qrFrame);
+    qrLabel->setAlignment(Qt::AlignCenter);
+    qrLabel->setStyleSheet("QLabel { background-color: transparent; color: #0f172a; }");
+
+    QR::QRData qrData;
+    QImage qrImage;
+    if (QR::GenerateQRCode(setupData.otpauthUri, qrData)) {
+        qrImage = renderQRCodeImage(qrData, 220);
+    }
+    if (!qrImage.isNull()) {
+        qrLabel->setPixmap(QPixmap::fromImage(qrImage));
+    } else {
+        qrLabel->setMinimumSize(200, 120);
+        qrLabel->setWordWrap(true);
+        qrLabel->setText("QR code generation failed.\nUse the manual entry key below.");
+    }
+    qrFrameLayout->addWidget(qrLabel);
+
+    QHBoxLayout* qrCenterLayout = new QHBoxLayout();
+    qrCenterLayout->addStretch();
+    qrCenterLayout->addWidget(qrFrame);
+    qrCenterLayout->addStretch();
+    layout->addLayout(qrCenterLayout);
+
+    // Manual entry option
+    QLabel* manualLabel = new QLabel("Or enter this setup key manually:", &setupDialog);
+    manualLabel->setAlignment(Qt::AlignCenter);
+    manualLabel->setStyleSheet(
+        QString("QLabel { color: %1; font-size: 12px; background: transparent; }")
+            .arg(subtitleColor));
+    layout->addWidget(manualLabel);
+
+    // Secret key display with copy button + auto-clear
+    const QString secretText = QString::fromStdString(setupData.secretBase32);
+    QHBoxLayout* secretLayout = new QHBoxLayout();
+    secretLayout->setSpacing(8);
+
+    QLineEdit* secretEdit = new QLineEdit(&setupDialog);
+    secretEdit->setText(secretText);
+    secretEdit->setReadOnly(true);
+    secretEdit->setAlignment(Qt::AlignCenter);
+    secretEdit->setFont(m_themeManager->monoFont());
+    secretEdit->setStyleSheet(m_themeManager->getLineEditStyleSheet());
+    secretLayout->addWidget(secretEdit, 1);
+
+    QPushButton* copyButton = new QPushButton("Copy", &setupDialog);
+    copyButton->setCursor(Qt::PointingHandCursor);
+    copyButton->setMinimumWidth(84);
+    copyButton->setStyleSheet(m_themeManager->getOutlinedButtonStyleSheet());
+    connect(copyButton, &QPushButton::clicked, &setupDialog, [copyButton, secretText]() {
+        QGuiApplication::clipboard()->setText(secretText);
+        copyButton->setText("Copied!");
+        copyButton->setEnabled(false);
+        QTimer::singleShot(2000, copyButton, [copyButton]() {
+            copyButton->setText("Copy");
+            copyButton->setEnabled(true);
+        });
+        // Clear the clipboard after 60 seconds if it still contains this TOTP secret
+        QTimer::singleShot(60000, QCoreApplication::instance(), [secretText]() {
+            if (QClipboard* clipboard = QGuiApplication::clipboard()) {
+                if (clipboard->text() == secretText) {
+                    clipboard->clear();
+                }
+            }
+        });
+    });
+    secretLayout->addWidget(copyButton);
+    layout->addLayout(secretLayout);
+
+    // Verification code entry
+    layout->addSpacing(6);
+    QLabel* verifyLabel =
+        new QLabel("Enter the 6-digit code from your authenticator app:", &setupDialog);
+    verifyLabel->setAlignment(Qt::AlignCenter);
+    verifyLabel->setStyleSheet(
+        QString("QLabel { color: %1; font-size: 13px; font-weight: 600; background: transparent; }")
+            .arg(textColor));
+    layout->addWidget(verifyLabel);
+
+    QLineEdit* codeEdit = new QLineEdit(&setupDialog);
+    codeEdit->setMaxLength(6);
+    codeEdit->setValidator(new QRegularExpressionValidator(
+        QRegularExpression(QStringLiteral("^\\d{0,6}$")), codeEdit));
+    codeEdit->setAlignment(Qt::AlignCenter);
+    codeEdit->setPlaceholderText("000000");
+    QFont codeFont = m_themeManager->monoFont();
+    codeFont.setPointSize(18);
+    codeFont.setBold(true);
+    codeEdit->setFont(codeFont);
+    codeEdit->setStyleSheet(m_themeManager->getLineEditStyleSheet());
+    layout->addWidget(codeEdit);
+
+    // Inline error label so failed attempts keep the dialog open for retry
+    QLabel* verifyErrorLabel = new QLabel(&setupDialog);
+    verifyErrorLabel->setAlignment(Qt::AlignCenter);
+    verifyErrorLabel->setWordWrap(true);
+    verifyErrorLabel->setStyleSheet(
+        QString("QLabel { color: %1; font-size: 12px; background: transparent; }").arg(errorColor));
+    verifyErrorLabel->hide();
+    layout->addWidget(verifyErrorLabel);
+
+    // Action buttons
+    QHBoxLayout* dialogButtonLayout = new QHBoxLayout();
+    dialogButtonLayout->setSpacing(10);
+
+    QPushButton* cancelBtn = new QPushButton("Cancel", &setupDialog);
+    cancelBtn->setCursor(Qt::PointingHandCursor);
+    cancelBtn->setMinimumWidth(110);
+    cancelBtn->setStyleSheet(QString(R"(
+        QPushButton {
+            background-color: %1;
+            color: %2;
+            border: 1px solid %3;
+            border-radius: 8px;
+            padding: 10px 18px;
+            font-weight: 500;
+        }
+        QPushButton:hover {
+            border-color: %4;
+        }
+    )")
+                                 .arg(surfaceColor, textColor, secondaryColor, accentColor));
+
+    QPushButton* verifyBtn = new QPushButton("Verify & Enable", &setupDialog);
+    verifyBtn->setCursor(Qt::PointingHandCursor);
+    verifyBtn->setMinimumWidth(140);
+    verifyBtn->setDefault(true);
+    verifyBtn->setStyleSheet(QString(R"(
+        QPushButton {
+            background-color: %1;
+            color: #ffffff;
+            border: none;
+            border-radius: 8px;
+            padding: 10px 20px;
+            font-weight: 600;
+        }
+        QPushButton:hover {
+            background-color: %2;
+        }
+        QPushButton:pressed {
+            background-color: %3;
+        }
+    )")
+                                 .arg(accentColor,
+                                      m_themeManager->accentColor().lighter(115).name(),
+                                      m_themeManager->accentColor().darker(110).name()));
+
+    dialogButtonLayout->addWidget(cancelBtn);
+    dialogButtonLayout->addStretch();
+    dialogButtonLayout->addWidget(verifyBtn);
+    layout->addLayout(dialogButtonLayout);
+
+    std::vector<std::string> backupCodes;
+    bool setupConfirmed = false;
+
+    auto attemptVerify = [&]() {
+        const QString code = codeEdit->text().trimmed();
+        if (code.length() != 6) {
+            verifyErrorLabel->setText("Please enter a valid 6-digit verification code.");
+            verifyErrorLabel->show();
+            codeEdit->setFocus();
+            codeEdit->selectAll();
             return;
         }
 
-        // Step 3: Show QR code dialog for scanning
-        QDialog setupDialog(this);
-        setupDialog.setWindowTitle("Set Up Two-Factor Authentication");
-        setupDialog.setModal(true);
-        setupDialog.setMinimumWidth(400);
+        backupCodes.clear();
+        Auth::AuthResponse confirmResult =
+            Auth::ConfirmTwoFactorSetup(currentUser, code.toStdString(), &backupCodes);
 
-        QVBoxLayout* layout = new QVBoxLayout(&setupDialog);
-        layout->setSpacing(15);
-        layout->setContentsMargins(20, 20, 20, 20);
-
-        // Instructions
-        QLabel* instructionsLabel = new QLabel(
-            "Scan this QR code with your authenticator app\n"
-            "(Google Authenticator, Authy, Microsoft Authenticator, etc.)",
-            &setupDialog);
-        instructionsLabel->setAlignment(Qt::AlignCenter);
-        instructionsLabel->setWordWrap(true);
-        layout->addWidget(instructionsLabel);
-
-        // QR Code
-        QLabel* qrLabel = new QLabel(&setupDialog);
-        qrLabel->setAlignment(Qt::AlignCenter);
-        qrLabel->setMinimumSize(200, 200);
-
-        // Generate QR code from the otpauth URI
-        QR::QRData qrData;
-        if (QR::GenerateQRCode(setupData.otpauthUri, qrData) && qrData.width > 0) {
-            // Convert QR data to QImage
-            int scale = 200 / qrData.width;
-            if (scale < 1)
-                scale = 1;
-            int imgSize = qrData.width * scale;
-            QImage qrImage(imgSize, imgSize, QImage::Format_RGB32);
-            qrImage.fill(Qt::white);
-
-            for (int y = 0; y < qrData.height; ++y) {
-                for (int x = 0; x < qrData.width; ++x) {
-                    if (qrData.data[y * qrData.width + x]) {
-                        // Fill a scaled block
-                        for (int sy = 0; sy < scale; ++sy) {
-                            for (int sx = 0; sx < scale; ++sx) {
-                                qrImage.setPixel(x * scale + sx, y * scale + sy, qRgb(0, 0, 0));
-                            }
-                        }
-                    }
-                }
-            }
-            qrLabel->setPixmap(QPixmap::fromImage(qrImage));
+        if (confirmResult.success()) {
+            setupConfirmed = true;
+            setupDialog.accept();
         } else {
-            qrLabel->setText("QR code generation failed.\nUse manual entry below.");
+            verifyErrorLabel->setText(QString::fromStdString(confirmResult.message));
+            verifyErrorLabel->show();
+            codeEdit->clear();
+            codeEdit->setFocus();
         }
-        layout->addWidget(qrLabel);
+    };
 
-        // Manual entry option
-        QLabel* manualLabel = new QLabel("Or enter this code manually:", &setupDialog);
-        manualLabel->setAlignment(Qt::AlignCenter);
-        layout->addWidget(manualLabel);
+    connect(cancelBtn, &QPushButton::clicked, &setupDialog, &QDialog::reject);
+    connect(verifyBtn, &QPushButton::clicked, &setupDialog, attemptVerify);
+    connect(codeEdit, &QLineEdit::returnPressed, &setupDialog, attemptVerify);
 
-        // Secret key display with copy button
-        QHBoxLayout* secretLayout = new QHBoxLayout();
-        QLineEdit* secretEdit = new QLineEdit(&setupDialog);
-        secretEdit->setText(QString::fromStdString(setupData.secretBase32));
-        secretEdit->setReadOnly(true);
-        secretEdit->setAlignment(Qt::AlignCenter);
-        secretEdit->setFont(QFont("Courier", 11));
-        secretLayout->addWidget(secretEdit);
+    codeEdit->setFocus();
+    setupDialog.exec();
 
-        QPushButton* copyButton = new QPushButton("Copy", &setupDialog);
-        copyButton->setMaximumWidth(60);
-        connect(copyButton, &QPushButton::clicked, [secretEdit]() {
-            QGuiApplication::clipboard()->setText(secretEdit->text());
-        });
-        secretLayout->addWidget(copyButton);
-        layout->addLayout(secretLayout);
-
-        // Verification code entry
-        layout->addSpacing(10);
-        QLabel* verifyLabel =
-            new QLabel("Enter the 6-digit code from your app to verify:", &setupDialog);
-        verifyLabel->setAlignment(Qt::AlignCenter);
-        layout->addWidget(verifyLabel);
-
-        QLineEdit* codeEdit = new QLineEdit(&setupDialog);
-        codeEdit->setMaxLength(6);
-        codeEdit->setAlignment(Qt::AlignCenter);
-        codeEdit->setPlaceholderText("000000");
-        codeEdit->setFont(QFont("Courier", 16));
-        layout->addWidget(codeEdit);
-
-        // Buttons
-        QDialogButtonBox* buttonBox =
-            new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &setupDialog);
-        buttonBox->button(QDialogButtonBox::Ok)->setText("Verify & Enable");
-        layout->addWidget(buttonBox);
-
-        connect(buttonBox, &QDialogButtonBox::accepted, &setupDialog, &QDialog::accept);
-        connect(buttonBox, &QDialogButtonBox::rejected, &setupDialog, &QDialog::reject);
-
-        if (setupDialog.exec() == QDialog::Accepted) {
-            QString code = codeEdit->text().trimmed();
-
-            if (code.isEmpty() || code.length() != 6) {
-                QMessageBox::warning(this, "Invalid Code", "Please enter a valid 6-digit code.");
-                return;
-            }
-
-            // Verify and enable 2FA. The plaintext backup codes are returned only once.
-            std::vector<std::string> backupCodes;
-            Auth::AuthResponse confirmResult =
-                Auth::ConfirmTwoFactorSetup(g_currentUser, code.toStdString(), &backupCodes);
-
-            if (confirmResult.success()) {
-                QString backupMessage = "Two-factor authentication has been enabled!\n\n";
-                if (!backupCodes.empty()) {
-                    backupMessage += "Save these backup codes in a secure location:\n\n";
-                    for (const auto& backupCode : backupCodes) {
-                        backupMessage += QString::fromStdString(backupCode) + "\n";
-                    }
-                    backupMessage +=
-                        "\nEach code can only be used once. "
-                        "These codes will not be shown again.";
-                }
-
-                QMessageBox::information(this, "2FA Enabled", backupMessage);
-                update2FAStatus();
-            } else {
-                QMessageBox::warning(
-                    this, "Verification Failed",
-                    QString("Invalid code: %1").arg(QString::fromStdString(confirmResult.message)));
-            }
-        }
+    if (!setupConfirmed) {
+        Auth::CancelTwoFactorSetup(currentUser);
+        return;
     }
+
+    update2FAStatus();
+
+    // Step 4: Present one-time backup codes in a dedicated selectable/copyable dialog
+    QDialog backupDialog(this);
+    backupDialog.setWindowTitle("Save Your 2FA Backup Codes");
+    backupDialog.setModal(true);
+    backupDialog.setMinimumWidth(460);
+    backupDialog.setStyleSheet(
+        QString("QDialog { background-color: %1; color: %2; }").arg(bgColor, textColor));
+
+    QVBoxLayout* backupLayout = new QVBoxLayout(&backupDialog);
+    backupLayout->setSpacing(14);
+    backupLayout->setContentsMargins(24, 24, 24, 24);
+
+    QLabel* backupTitle = new QLabel("✓ Two-Factor Authentication Enabled", &backupDialog);
+    backupTitle->setAlignment(Qt::AlignLeft);
+    backupTitle->setStyleSheet(
+        QString("QLabel { color: %1; font-size: 17px; font-weight: 700; background: transparent; }")
+            .arg(successColor));
+    backupLayout->addWidget(backupTitle);
+
+    QLabel* backupWarning = new QLabel(
+        "Save these one-time backup codes in a secure location. Each code can only be used once "
+        "to recover access if you lose your authenticator app. These codes will not be shown "
+        "again.",
+        &backupDialog);
+    backupWarning->setWordWrap(true);
+    backupWarning->setStyleSheet(
+        QString("QLabel { color: %1; font-size: 13px; background: transparent; }")
+            .arg(subtitleColor));
+    backupLayout->addWidget(backupWarning);
+
+    QStringList formattedCodes;
+    formattedCodes.reserve(static_cast<qsizetype>(backupCodes.size()));
+    for (const auto& backupCode : backupCodes) {
+        formattedCodes.append(QString::fromStdString(backupCode));
+    }
+    const QString allCodesText = formattedCodes.join("\n");
+
+    QPlainTextEdit* codesView = new QPlainTextEdit(&backupDialog);
+    codesView->setPlainText(allCodesText);
+    codesView->setReadOnly(true);
+    codesView->setFont(m_themeManager->monoFont());
+    codesView->setMinimumHeight(185);
+    codesView->setStyleSheet(QString(R"(
+        QPlainTextEdit {
+            background-color: %1;
+            color: %2;
+            border: 1px solid %3;
+            border-radius: 8px;
+            padding: 12px;
+            selection-background-color: %4;
+            selection-color: #ffffff;
+        }
+    )")
+                                 .arg(surfaceColor, textColor, secondaryColor, accentColor));
+    backupLayout->addWidget(codesView);
+
+    QHBoxLayout* backupBtnLayout = new QHBoxLayout();
+    backupBtnLayout->setSpacing(10);
+
+    QPushButton* copyCodesBtn = new QPushButton("Copy All Codes", &backupDialog);
+    copyCodesBtn->setCursor(Qt::PointingHandCursor);
+    copyCodesBtn->setStyleSheet(m_themeManager->getOutlinedButtonStyleSheet());
+    connect(copyCodesBtn, &QPushButton::clicked, &backupDialog, [copyCodesBtn, allCodesText]() {
+        QGuiApplication::clipboard()->setText(allCodesText);
+        copyCodesBtn->setText("Copied!");
+        copyCodesBtn->setEnabled(false);
+        QTimer::singleShot(2000, copyCodesBtn, [copyCodesBtn]() {
+            copyCodesBtn->setText("Copy All Codes");
+            copyCodesBtn->setEnabled(true);
+        });
+    });
+
+    QPushButton* doneBtn = new QPushButton("I've Saved My Codes", &backupDialog);
+    doneBtn->setCursor(Qt::PointingHandCursor);
+    doneBtn->setDefault(true);
+    doneBtn->setStyleSheet(QString(R"(
+        QPushButton {
+            background-color: %1;
+            color: #ffffff;
+            border: none;
+            border-radius: 8px;
+            padding: 10px 20px;
+            font-weight: 600;
+        }
+        QPushButton:hover {
+            background-color: %2;
+        }
+        QPushButton:pressed {
+            background-color: %3;
+        }
+    )")
+                               .arg(accentColor, m_themeManager->accentColor().lighter(115).name(),
+                                    m_themeManager->accentColor().darker(110).name()));
+    connect(doneBtn, &QPushButton::clicked, &backupDialog, &QDialog::accept);
+
+    backupBtnLayout->addWidget(copyCodesBtn);
+    backupBtnLayout->addStretch();
+    backupBtnLayout->addWidget(doneBtn);
+    backupLayout->addLayout(backupBtnLayout);
+
+    backupDialog.exec();
 }
 
 void QtSettingsUI::onDisable2FAClicked() {
-    if (g_currentUser.empty()) {
+    const std::string currentUser = getCurrentUsername();
+    if (currentUser.empty()) {
         QMessageBox::warning(this, "Not Signed In", "Please sign in to manage 2FA settings.");
         return;
     }
@@ -1899,10 +2321,10 @@ void QtSettingsUI::onDisable2FAClicked() {
             Auth::AuthResponse response;
             if (useBackupCode) {
                 response =
-                    Auth::UseBackupCode(g_currentUser, password.toStdString(), code.toStdString());
+                    Auth::UseBackupCode(currentUser, password.toStdString(), code.toStdString());
             } else {
-                response = Auth::DisableTwoFactor(g_currentUser, password.toStdString(),
-                                                  code.toStdString());
+                response =
+                    Auth::DisableTwoFactor(currentUser, password.toStdString(), code.toStdString());
             }
 
             if (response.success()) {

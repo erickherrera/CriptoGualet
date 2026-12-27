@@ -35,20 +35,27 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
+#include <QShowEvent>
 #include <QSpacerItem>
 #include <QSvgRenderer>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
 constexpr const char* kLinkContractAddress = "0x514910771AF9Ca656af840dff83E8264EcF986CA";
 constexpr const char* kLinkSymbol = "LINK";
 constexpr int kLinkDecimals = 18;
+constexpr int kMaxTokenDecimals = 77;
 
 bool isLinkContract(const QString& contractAddress) {
     return contractAddress.compare(QString::fromLatin1(kLinkContractAddress),
                                    Qt::CaseInsensitive) == 0;
+}
+
+double sanitizeBalance(double value) {
+    return (std::isfinite(value) && value >= 0.0) ? value : 0.0;
 }
 
 }  // namespace
@@ -172,13 +179,18 @@ void QtWalletUI::setupUI() {
 
     // Create a horizontal layout to center content with max width
     m_centeringLayout = new QHBoxLayout();
+    m_centeringLayout->setContentsMargins(0, 0, 0, 0);
+    m_centeringLayout->setSpacing(0);
 
     // Add left spacer (will be dynamically controlled for full-width on laptops)
-    m_leftSpacer = new QSpacerItem(0, 0, QSizePolicy::Expanding, QSizePolicy::Minimum);
+    m_leftSpacer = new QSpacerItem(0, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
     m_centeringLayout->addItem(m_leftSpacer);
 
     m_scrollArea = new QScrollArea(this);
     m_scrollArea->setWidgetResizable(true);
+    m_scrollArea->setFrameShape(QFrame::NoFrame);
+    m_scrollArea->setMinimumWidth(0);
+    m_scrollArea->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
     m_scrollContent = new QWidget();
@@ -201,8 +213,12 @@ void QtWalletUI::setupUI() {
     m_centeringLayout->addWidget(m_scrollArea);
 
     // Add right spacer (will be dynamically controlled for full-width on laptops)
-    m_rightSpacer = new QSpacerItem(0, 0, QSizePolicy::Expanding, QSizePolicy::Minimum);
+    m_rightSpacer = new QSpacerItem(0, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
     m_centeringLayout->addItem(m_rightSpacer);
+
+    m_centeringLayout->setStretch(0, 0);
+    m_centeringLayout->setStretch(1, 1);
+    m_centeringLayout->setStretch(2, 0);
 
     m_mainLayout->addLayout(m_centeringLayout);
 
@@ -213,6 +229,7 @@ void QtWalletUI::setupUI() {
         // Add safety check before updating layouts
         if (self && self->m_mainLayout && self->m_contentLayout) {
             self->updateResponsiveLayout();
+            self->updateScrollAreaWidth();
             self->adjustButtonLayout();
             self->updateCardSizes();
         } else {
@@ -369,7 +386,7 @@ void QtWalletUI::createActionButtons() {
         tokenActionsLayout->setSpacing(10);
         tokenActionsLayout->setAlignment(Qt::AlignCenter);
 
-        m_importTokenButton = new QPushButton("Import ERC20 Token", this);
+        m_importTokenButton = new QPushButton("Import ERC20 Token", m_scrollContent);
         m_importTokenButton->setToolTip(
             "Import any ERC20 token by contract address to your Ethereum wallet.");
         m_importTokenButton->setCursor(Qt::PointingHandCursor);
@@ -454,9 +471,9 @@ void QtWalletUI::setUserInfo(const QString& username, const QString& address) {
 
     auto session = Auth::AuthManager::getInstance().getSession(m_sessionId.toStdString());
     if (session) {
-        m_realBalanceBTC = session->walletData.btcBalance;
-        m_realBalanceLTC = session->walletData.ltcBalance;
-        m_realBalanceETH = session->walletData.ethBalance;
+        m_realBalanceBTC = sanitizeBalance(session->walletData.btcBalance);
+        m_realBalanceLTC = sanitizeBalance(session->walletData.ltcBalance);
+        m_realBalanceETH = sanitizeBalance(session->walletData.ethBalance);
 
         // Only update balances if the wallet cards exist
         if (m_bitcoinWalletCard) {
@@ -1379,7 +1396,8 @@ void QtWalletUI::updateTokenBalances() {
 
                     auto balanceOpt =
                         ethereumWallet->GetTokenBalance(ethereumAddress, token.contract_address);
-                    if (balanceOpt.has_value()) {
+                    if (balanceOpt.has_value() && token.decimals >= 0 &&
+                        token.decimals <= kMaxTokenDecimals) {
                         double rawBalance = 0.0;
                         try {
                             rawBalance = std::stod(balanceOpt.value());
@@ -1389,7 +1407,12 @@ void QtWalletUI::updateTokenBalances() {
                             continue;
                         }
 
-                        double formattedBalance = rawBalance / std::pow(10.0, token.decimals);
+                        const double formattedBalance = rawBalance / std::pow(10.0, token.decimals);
+                        if (!std::isfinite(formattedBalance) || formattedBalance < 0.0) {
+                            update.success = false;
+                            updates.push_back(std::move(update));
+                            continue;
+                        }
                         update.balanceText =
                             QString::number(formattedBalance, 'f', std::min(token.decimals, 8))
                                 .toStdString();
@@ -1704,6 +1727,7 @@ void QtWalletUI::updateStyles() {
             m_balanceVisible ? ":/icons/icons/eye-open.svg" : ":/icons/icons/eye-closed.svg";
         m_toggleBalanceButton->setIcon(createColoredIcon(iconPath, m_themeManager->textColor()));
         m_toggleBalanceButton->setIconSize(QSize(toggleButtonSize, toggleButtonSize));
+        m_toggleBalanceButton->setFixedSize(toggleButtonSize + 8, toggleButtonSize + 8);
         m_toggleBalanceButton->setText("");
     }
 
@@ -1728,6 +1752,7 @@ void QtWalletUI::updateStyles() {
         m_refreshButton->setIcon(
             createColoredIcon(":/icons/icons/refresh.svg", m_themeManager->textColor()));
         m_refreshButton->setIconSize(QSize(toggleButtonSize, toggleButtonSize));
+        m_refreshButton->setFixedSize(toggleButtonSize + 8, toggleButtonSize + 8);
         m_refreshButton->setText("");
     }
 
@@ -1839,7 +1864,7 @@ void QtWalletUI::onRefreshClicked() {
     fetchAllPrices();
 
     // Refresh wallet balances if in real mode
-    if (!m_mockMode && m_wallet && !m_currentAddress.isEmpty()) {
+    if (!m_mockMode && (m_wallet || m_litecoinWallet || m_ethereumWallet)) {
         fetchRealBalance();
     }
 
@@ -1856,26 +1881,39 @@ void QtWalletUI::onRefreshClicked() {
 
 void QtWalletUI::resizeEvent(QResizeEvent* event) {
     // Add safety check to prevent access violation during resize
-    if (!event || !this) {
+    if (!event) {
         return;
     }
 
     QWidget::resizeEvent(event);
 
-    // Add safety checks before calling layout functions to prevent access
-    // violations
-    if (m_scrollArea && m_leftSpacer && m_rightSpacer) {
-        updateScrollAreaWidth();
-    }
-
+    // Update margins first so scroll area width uses the current layout margins.
     if (m_mainLayout && m_contentLayout) {
         updateResponsiveLayout();
+    }
+
+    if (m_scrollArea && m_leftSpacer && m_rightSpacer) {
+        updateScrollAreaWidth();
     }
 
     // Call updateStyles on resize to apply responsive font sizes
     updateStyles();
 
     // These functions should also have their own safety checks
+    adjustButtonLayout();
+    updateCardSizes();
+}
+
+void QtWalletUI::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+
+    if (m_mainLayout && m_contentLayout) {
+        updateResponsiveLayout();
+    }
+    if (m_scrollArea && m_leftSpacer && m_rightSpacer) {
+        updateScrollAreaWidth();
+    }
+    updateStyles();
     adjustButtonLayout();
     updateCardSizes();
 }
@@ -1948,59 +1986,54 @@ void QtWalletUI::hideEvent(QHideEvent* event) {
 
 void QtWalletUI::updateScrollAreaWidth() {
     // Enhanced null checking to prevent access violations
-    if (!m_scrollArea || !m_leftSpacer || !m_rightSpacer) {
+    if (!m_scrollArea || !m_leftSpacer || !m_rightSpacer || !m_centeringLayout) {
         return;
     }
 
-    // Additional safety check for this pointer
-    if (!this) {
-        return;
-    }
+    const int windowWidth = this->width();
+    const int windowHeight = this->height();
 
-    int windowWidth = this->width();
-    int windowHeight = this->height();
-
-    // Validate dimensions to prevent division by zero or invalid calculations
+    // Validate dimensions to prevent invalid calculations
     if (windowWidth <= 0 || windowHeight <= 0) {
         return;
     }
 
-    // Calculate dynamic sidebar width based on screen size
-    int sidebarWidth = 70;
-    if (windowWidth <= 768) {
-        sidebarWidth = 60;
-    } else if (windowWidth <= 1366) {
-        sidebarWidth = 70;
-    } else if (windowWidth <= 1920) {
-        sidebarWidth = 75;
-    } else {
-        sidebarWidth = 80;
-    }
+    const QMargins mainMargins = m_mainLayout ? m_mainLayout->contentsMargins() : QMargins();
+    const int availableWidth = qMax(0, windowWidth - mainMargins.left() - mainMargins.right());
+
+    // Never lock minimumWidth to a percentage of the current window width; doing so
+    // inflates QStackedWidget::minimumSizeHint() and prevents shrinking on macOS.
+    m_scrollArea->setMinimumWidth(0);
 
     // Apply a 60% maximum width for large and ultra-wide screens
     // to keep content centered and readable in the user's focus area.
-    if (windowWidth > 1200) {
-        int targetWidth = static_cast<int>(windowWidth * 0.60);
+    if (windowWidth > 1200 && availableWidth > 0) {
+        const int minCenterWidth = qMin(720, availableWidth);
+        const int targetWidth =
+            qBound(minCenterWidth, static_cast<int>(windowWidth * 0.60), availableWidth);
         m_scrollArea->setMaximumWidth(targetWidth);
-        m_scrollArea->setMinimumWidth(targetWidth);
 
-        // Enable spacers for centering
+        // Enable spacers for centering while giving the scroll area dominant stretch
+        // so it fills up to targetWidth without requiring a non-zero minimumWidth.
         m_leftSpacer->changeSize(0, 0, QSizePolicy::Expanding, QSizePolicy::Minimum);
         m_rightSpacer->changeSize(0, 0, QSizePolicy::Expanding, QSizePolicy::Minimum);
+        m_centeringLayout->setStretch(0, 1);
+        m_centeringLayout->setStretch(1, 1000);
+        m_centeringLayout->setStretch(2, 1);
     } else {
         // Full width on smaller screens
         m_scrollArea->setMaximumWidth(QWIDGETSIZE_MAX);
-        m_scrollArea->setMinimumWidth(0);
 
         // Disable spacers
         m_leftSpacer->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
         m_rightSpacer->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+        m_centeringLayout->setStretch(0, 0);
+        m_centeringLayout->setStretch(1, 1);
+        m_centeringLayout->setStretch(2, 0);
     }
 
     // Ensure layout is refreshed
-    if (m_centeringLayout) {
-        m_centeringLayout->invalidate();
-    }
+    m_centeringLayout->invalidate();
 }
 
 void QtWalletUI::initializeMockUsers() {
@@ -2040,103 +2073,72 @@ void QtWalletUI::updateResponsiveLayout() {
         return;
     }
 
-    // Calculate dynamic sidebar width based on screen size
-    int sidebarWidth;
-    if (windowWidth <= 768) {
-        sidebarWidth = 60;
-    } else if (windowWidth <= 1366) {
-        sidebarWidth = 70;
-    } else if (windowWidth <= 1920) {
-        sidebarWidth = 75;
-    } else {
-        sidebarWidth = 80;
-    }
-
-    // Calculate dynamic sign out button space based on screen size
-    int signOutButtonSpace;
-    if (windowWidth <= 768) {
-        signOutButtonSpace = 50;
-    } else if (windowWidth <= 1366) {
-        signOutButtonSpace = 60;
-    } else if (windowWidth <= 1920) {
-        signOutButtonSpace = 65;
-    } else {
-        signOutButtonSpace = 70;
-    }
-
-    // Responsive margins and spacing based on screen size - optimized for better
-    // visual balance using theme manager spacing where appropriate
-    int topMargin, rightMargin, bottomMargin, leftMargin;
+    // Responsive symmetric margins and spacing based on available page width.
+    // QtSidebar sits outside QtWalletUI in the main window layout, so no extra
+    // sidebar/sign-out overlay offsets are needed here.
+    int topMargin, horizontalMargin, bottomMargin;
     int contentMargin, spacing;
 
     if (windowWidth <= 480) {
         // Very small screens (phones portrait) - compact layout
-        topMargin = m_themeManager->spacing(5);  // 20px from theme manager
-        rightMargin = signOutButtonSpace + 5;
-        bottomMargin = 5;
-        leftMargin = sidebarWidth + 5;               // Account for sidebar + margin
-        contentMargin = m_themeManager->spacing(2);  // 8px from theme manager
-        spacing = m_themeManager->spacing(2) + 2;    // 10px (8 + 2)
+        topMargin = m_themeManager->spacing(3);        // 12px
+        horizontalMargin = m_themeManager->spacing(2); // 8px
+        bottomMargin = m_themeManager->spacing(2);     // 8px
+        contentMargin = m_themeManager->spacing(2);    // 8px
+        spacing = m_themeManager->spacing(2) + 2;      // 10px
     } else if (windowWidth <= 768) {
         // Small screens (phones landscape, small tablets) - compact layout
-        topMargin = m_themeManager->spacing(5) + 5;  // 25px
-        rightMargin = signOutButtonSpace + 8;
-        bottomMargin = 8;
-        leftMargin = sidebarWidth + 8;
-        contentMargin = m_themeManager->spacing(3);  // 12px from theme manager
-        spacing = m_themeManager->spacing(3);        // 12px from theme manager
+        topMargin = m_themeManager->spacing(4);        // 16px
+        horizontalMargin = m_themeManager->spacing(3); // 12px
+        bottomMargin = m_themeManager->spacing(3);     // 12px
+        contentMargin = m_themeManager->spacing(3);    // 12px
+        spacing = m_themeManager->spacing(3);          // 12px
     } else if (windowWidth <= 1024) {
         // Tablets and small laptops - balanced layout
-        topMargin = m_themeManager->spacing(6) + 6;  // 30px (24 + 6)
-        rightMargin = signOutButtonSpace + 12;
-        bottomMargin = 12;
-        leftMargin = sidebarWidth + 12;
-        contentMargin = m_themeManager->spacing(4);  // 16px from theme manager
-        spacing = m_themeManager->spacing(4);        // 16px from theme manager
+        topMargin = m_themeManager->spacing(5);        // 20px
+        horizontalMargin = m_themeManager->spacing(4); // 16px
+        bottomMargin = m_themeManager->spacing(4);     // 16px
+        contentMargin = m_themeManager->spacing(4);    // 16px
+        spacing = m_themeManager->spacing(4);          // 16px
     } else if (windowWidth <= 1366) {
         // Common laptop screens (1366x768) - balanced layout
-        topMargin = m_themeManager->spacing(6) + 11;  // 35px (24 + 11)
-        rightMargin = signOutButtonSpace + 15;
-        bottomMargin = 15;
-        leftMargin = sidebarWidth + 15;
-        contentMargin = m_themeManager->spacing(4) + 2;  // 18px (16 + 2)
-        spacing = m_themeManager->spacing(4) + 2;        // 18px (16 + 2)
+        topMargin = m_themeManager->spacing(6);        // 24px
+        horizontalMargin = m_themeManager->spacing(5); // 20px
+        bottomMargin = m_themeManager->spacing(4);     // 16px
+        contentMargin = m_themeManager->spacing(4) + 2;  // 18px
+        spacing = m_themeManager->spacing(4) + 2;        // 18px
     } else if (windowWidth <= 1600) {
         // Medium laptop screens (1440p, 1536p, 1600p) - spacious layout
-        topMargin = m_themeManager->spacing(8) + 8;  // 40px (32 + 8)
-        rightMargin = signOutButtonSpace + 18;
-        bottomMargin = 18;
-        leftMargin = sidebarWidth + 18;
-        contentMargin = m_themeManager->spacing(5);  // 20px from theme manager
-        spacing = m_themeManager->spacing(5);        // 20px from theme manager
+        topMargin = m_themeManager->spacing(6) + 4;    // 28px
+        horizontalMargin = m_themeManager->spacing(6); // 24px
+        bottomMargin = m_themeManager->spacing(5);     // 20px
+        contentMargin = m_themeManager->spacing(5);    // 20px
+        spacing = m_themeManager->spacing(5);          // 20px
     } else if (windowWidth <= 1920) {
         // Full HD laptops - spacious layout
-        topMargin = m_themeManager->spacing(8) + 13;  // 45px (32 + 13)
-        rightMargin = signOutButtonSpace + 20;
-        bottomMargin = 20;
-        leftMargin = sidebarWidth + 20;
-        contentMargin = m_themeManager->spacing(5) + 2;  // 22px (20 + 2)
-        spacing = m_themeManager->spacing(5) + 2;        // 22px (20 + 2)
+        topMargin = m_themeManager->spacing(8);        // 32px
+        horizontalMargin = m_themeManager->spacing(6); // 24px
+        bottomMargin = m_themeManager->spacing(5);     // 20px
+        contentMargin = m_themeManager->spacing(5) + 2;  // 22px
+        spacing = m_themeManager->spacing(5) + 2;        // 22px
     } else if (windowWidth <= 2560) {
         // Large desktop monitors (1440p, QHD) - generous layout
-        topMargin = m_themeManager->spacing(8) + 23;  // 55px (32 + 23)
-        rightMargin = signOutButtonSpace + 30;
-        bottomMargin = 30;
-        leftMargin = sidebarWidth + 30;
-        contentMargin = m_themeManager->spacing(6) + 4;  // 28px (24 + 4)
-        spacing = m_themeManager->spacing(6);            // 24px from theme manager
+        topMargin = m_themeManager->spacing(8) + 4;    // 36px
+        horizontalMargin = m_themeManager->spacing(8); // 32px
+        bottomMargin = m_themeManager->spacing(6);     // 24px
+        contentMargin = m_themeManager->spacing(6) + 4;  // 28px
+        spacing = m_themeManager->spacing(6);            // 24px
     } else {
         // 4K and ultra-wide monitors - luxurious layout
-        topMargin = m_themeManager->spacing(10) + 20;  // 60px (40 + 20)
-        rightMargin = signOutButtonSpace + 35;
-        bottomMargin = 35;
-        leftMargin = sidebarWidth + 35;
-        contentMargin = m_themeManager->spacing(6) + 8;  // 32px (24 + 8)
-        spacing = m_themeManager->spacing(6) + 2;        // 26px (24 + 2)
+        topMargin = m_themeManager->spacing(10);       // 40px
+        horizontalMargin = m_themeManager->spacing(10); // 40px
+        bottomMargin = m_themeManager->spacing(8);     // 32px
+        contentMargin = m_themeManager->spacing(6) + 8;  // 32px
+        spacing = m_themeManager->spacing(6) + 2;        // 26px
     }
 
     // Apply calculated margins with optimized spacing
-    m_mainLayout->setContentsMargins(leftMargin, topMargin, rightMargin, bottomMargin);
+    m_mainLayout->setContentsMargins(horizontalMargin, topMargin, horizontalMargin, bottomMargin);
     m_contentLayout->setContentsMargins(contentMargin, contentMargin, contentMargin, contentMargin);
     m_mainLayout->setSpacing(spacing);
     m_contentLayout->setSpacing(spacing);
@@ -2381,9 +2383,17 @@ void QtWalletUI::fetchRealBalance() {
         return;
     }
 
-    if (!m_balanceFetchWatcher || m_balanceFetchWatcher->isRunning()) {
+    if (!m_balanceFetchWatcher) {
         return;
     }
+
+    if (m_balanceFetchWatcher->isRunning()) {
+        // Coalesce requests that arrive while an earlier fetch is in flight (e.g.,
+        // when ETH, LTC, and BTC addresses are populated sequentially on login).
+        m_balanceFetchPending = true;
+        return;
+    }
+    m_balanceFetchPending = false;
 
     if (hasBitcoin) {
         setLoadingState(true, "Bitcoin");
@@ -2456,8 +2466,11 @@ void QtWalletUI::fetchRealBalance() {
                     ethereumWallet->GetTokenBalance(ethereumAddress, kLinkContractAddress);
                 if (linkBalanceOpt.has_value()) {
                     const double rawBalance = std::stod(linkBalanceOpt.value());
-                    result.linkBalance = rawBalance / std::pow(10.0, kLinkDecimals);
-                    result.linkSuccess = true;
+                    const double formattedLink = rawBalance / std::pow(10.0, kLinkDecimals);
+                    if (std::isfinite(formattedLink) && formattedLink >= 0.0) {
+                        result.linkBalance = formattedLink;
+                        result.linkSuccess = true;
+                    }
                 }
             } catch (const std::exception& e) {
                 if (result.errorMessage.empty()) {
@@ -2478,6 +2491,9 @@ void QtWalletUI::fetchRealBalance() {
                     if (isLinkContract(QString::fromStdString(token.contract_address))) {
                         continue;
                     }
+                    if (token.decimals < 0 || token.decimals > kMaxTokenDecimals) {
+                        continue;
+                    }
 
                     auto balanceOpt =
                         ethereumWallet->GetTokenBalance(ethereumAddress, token.contract_address);
@@ -2493,6 +2509,9 @@ void QtWalletUI::fetchRealBalance() {
                     }
 
                     double formattedBalance = rawBalance / std::pow(10.0, token.decimals);
+                    if (!std::isfinite(formattedBalance) || formattedBalance < 0.0) {
+                        continue;
+                    }
 
                     TokenBalanceUpdate balanceUpdate;
                     balanceUpdate.contractAddress = token.contract_address;
@@ -2554,6 +2573,7 @@ void QtWalletUI::onBalanceFetchFinished() {
     BalanceFetchResult result = m_balanceFetchWatcher->result();
 
     if (result.generation != m_sessionGeneration) {
+        m_balanceFetchPending = false;
         // A new session became active while this fetch was in flight. Start a fresh
         // fetch for the new session instead of applying stale data.
         if (!m_sessionId.isEmpty()) {
@@ -2567,7 +2587,7 @@ void QtWalletUI::onBalanceFetchFinished() {
     }
 
     if (result.btcSuccess) {
-        m_realBalanceBTC = result.btcBalance;
+        m_realBalanceBTC = sanitizeBalance(result.btcBalance);
         if (m_bitcoinWalletCard) {
             m_bitcoinWalletCard->setBalance(QString("%1 BTC").arg(m_realBalanceBTC, 0, 'f', 8));
             m_bitcoinWalletCard->setTransactionHistory(
@@ -2576,7 +2596,7 @@ void QtWalletUI::onBalanceFetchFinished() {
     }
 
     if (result.ltcSuccess) {
-        m_realBalanceLTC = result.ltcBalance;
+        m_realBalanceLTC = sanitizeBalance(result.ltcBalance);
         if (m_litecoinWalletCard) {
             m_litecoinWalletCard->setBalance(QString("%1 LTC").arg(m_realBalanceLTC, 0, 'f', 8));
             m_litecoinWalletCard->setTransactionHistory(
@@ -2585,7 +2605,7 @@ void QtWalletUI::onBalanceFetchFinished() {
     }
 
     if (result.ethSuccess) {
-        m_realBalanceETH = result.ethBalance;
+        m_realBalanceETH = sanitizeBalance(result.ethBalance);
         if (m_ethereumWalletCard) {
             m_ethereumWalletCard->setBalance(QString("%1 ETH").arg(m_realBalanceETH, 0, 'f', 8));
             m_ethereumWalletCard->setTransactionHistory(formatEthereumTransactionHistory(
@@ -2594,7 +2614,7 @@ void QtWalletUI::onBalanceFetchFinished() {
     }
 
     if (result.linkSuccess) {
-        m_realBalanceLINK = result.linkBalance;
+        m_realBalanceLINK = sanitizeBalance(result.linkBalance);
         if (m_linkWalletCard) {
             m_linkWalletCard->setBalance(QString("%1 LINK").arg(m_realBalanceLINK, 0, 'f', 8));
         }
@@ -2612,7 +2632,7 @@ void QtWalletUI::onBalanceFetchFinished() {
         }
     }
 
-    m_cachedTokenUsdValue = result.tokenUsdValue;
+    m_cachedTokenUsdValue = sanitizeBalance(result.tokenUsdValue);
     updateUSDBalance();
 
     if (m_wallet && !m_currentAddress.isEmpty()) {
@@ -2623,6 +2643,11 @@ void QtWalletUI::onBalanceFetchFinished() {
     }
     if (m_ethereumWallet && !m_ethereumAddress.isEmpty()) {
         setLoadingState(false, "Ethereum");
+    }
+
+    if (m_balanceFetchPending) {
+        m_balanceFetchPending = false;
+        QTimer::singleShot(0, this, &QtWalletUI::fetchRealBalance);
     }
 }
 
@@ -3105,18 +3130,19 @@ void QtWalletUI::clearSessionData() {
     m_isLoadingBTC = false;
     m_isLoadingLTC = false;
     m_isLoadingETH = false;
+    m_balanceFetchPending = false;
     m_lastErrorMessage.clear();
 
     if (m_bitcoinWalletCard) {
-        m_bitcoinWalletCard->setBalance("0.00 BTC");
+        m_bitcoinWalletCard->setBalance("0.00000000 BTC");
         m_bitcoinWalletCard->setTransactionHistory("No transactions yet.");
     }
     if (m_litecoinWalletCard) {
-        m_litecoinWalletCard->setBalance("0.00 LTC");
+        m_litecoinWalletCard->setBalance("0.00000000 LTC");
         m_litecoinWalletCard->setTransactionHistory("No transactions yet.");
     }
     if (m_ethereumWalletCard) {
-        m_ethereumWalletCard->setBalance("0.00 ETH");
+        m_ethereumWalletCard->setBalance("0.00000000 ETH");
         m_ethereumWalletCard->setTransactionHistory("No transactions yet.");
     }
     if (m_linkWalletCard) {
@@ -3124,12 +3150,15 @@ void QtWalletUI::clearSessionData() {
         m_linkWalletCard->setTransactionHistory("No transactions yet.");
     }
     if (m_usdtWalletCard) {
+        m_usdtWalletCard->setBalance("0.00 USDT");
         m_usdtWalletCard->setTransactionHistory("No transactions yet.");
     }
     if (m_usdcWalletCard) {
+        m_usdcWalletCard->setBalance("0.00 USDC");
         m_usdcWalletCard->setTransactionHistory("No transactions yet.");
     }
     if (m_daiWalletCard) {
+        m_daiWalletCard->setBalance("0.00 DAI");
         m_daiWalletCard->setTransactionHistory("No transactions yet.");
     }
     if (m_tokenListWidget) {

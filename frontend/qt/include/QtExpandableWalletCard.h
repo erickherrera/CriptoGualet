@@ -44,6 +44,8 @@ class QtExpandableWalletCard : public QFrame {
   private slots:
     void toggleExpanded();
     void onExpandAnimationFinished();
+    void toggleHistoryExpanded();
+    void onHistoryExpandAnimationFinished();
     void onIconDownloaded(QNetworkReply* reply);
     void onThemeChanged();
 
@@ -56,6 +58,8 @@ class QtExpandableWalletCard : public QFrame {
     QString getCryptoIconUrl(const QString& symbol);
     void setFallbackIcon();
     int currentContentHeight() const;
+    int currentHistoryHeight() const;
+    void collapseHistoryImmediately();
 
     // Theme
     QtThemeManager* m_themeManager;
@@ -72,14 +76,19 @@ class QtExpandableWalletCard : public QFrame {
     QPushButton* m_sendButton;
     QPushButton* m_receiveButton;
     QtTokenListWidget* m_tokenListWidget;
+    QWidget* m_historyHeader;
     QLabel* m_historyTitleLabel;
+    QLabel* m_historyExpandIndicator;
+    QWidget* m_historyContent;
     QTextEdit* m_historyText;
 
     // Animation
     QPropertyAnimation* m_expandAnimation;
+    QPropertyAnimation* m_historyExpandAnimation;
     static constexpr int EXPAND_DURATION = 250;
 
     // State
     bool m_isExpanded;
+    bool m_isHistoryExpanded;
     QString m_cryptoSymbol;
 };

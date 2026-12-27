@@ -4243,9 +4243,29 @@ bool VerifyTOTP(const std::vector<uint8_t>& secret, const std::string& code, uin
 
 std::string GenerateTOTPUri(const std::string& secret_base32, const std::string& account_name,
                             const std::string& issuer) {
+    auto percentEncode = [](const std::string& value) {
+        std::ostringstream encoded;
+        encoded << std::uppercase << std::hex;
+        for (unsigned char c : value) {
+            const bool isUnreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                      (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' ||
+                                      c == '~';
+            if (isUnreserved) {
+                encoded << static_cast<char>(c);
+            } else {
+                encoded << '%' << std::setw(2) << std::setfill('0') << static_cast<int>(c);
+            }
+        }
+        return encoded.str();
+    };
+
+    const std::string encodedIssuer = percentEncode(issuer);
+    const std::string encodedAccount = percentEncode(account_name);
+
     std::ostringstream uri;
-    uri << "otpauth://totp/" << issuer << ":" << account_name << "?secret=" << secret_base32
-        << "&issuer=" << issuer << "&algorithm=SHA1&digits=6&period=30";
+    uri << "otpauth://totp/" << encodedIssuer << ":" << encodedAccount
+        << "?secret=" << secret_base32 << "&issuer=" << encodedIssuer
+        << "&algorithm=SHA1&digits=6&period=30";
     return uri.str();
 }
 

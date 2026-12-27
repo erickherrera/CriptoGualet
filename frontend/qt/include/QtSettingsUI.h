@@ -67,6 +67,8 @@ class QtSettingsUI : public QWidget {
     QScrollArea* m_scrollArea;
     QWidget* m_centerContainer;
     QLabel* m_titleLabel;
+    QLabel* m_appearanceTitleLabel;
+    QLabel* m_appearanceDescriptionLabel;
     QLabel* m_walletPlaceholder;
     QComboBox* m_themeSelector;
 

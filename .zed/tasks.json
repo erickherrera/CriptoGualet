@@ -1,0 +1,135 @@
+[
+  {
+    "label": "CMake: Configure (macOS Debug)",
+    "command": "cmake",
+    "args": ["--preset", "macos-dbg"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "VCPKG_ROOT": "/Users/erick/vcpkg"
+    },
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "CMake: Build (macOS Debug)",
+    "command": "cmake",
+    "args": ["--build", "--preset", "macos-dbg", "--parallel"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "VCPKG_ROOT": "/Users/erick/vcpkg"
+    },
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "CMake: Build CriptoGualetQt (macOS Debug)",
+    "command": "cmake",
+    "args": ["--build", "--preset", "macos-dbg", "--target", "CriptoGualetQt", "--parallel"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "VCPKG_ROOT": "/Users/erick/vcpkg"
+    },
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "Run: CriptoGualet Qt (macOS Debug)",
+    "command": "sh",
+    "args": [
+      "-c",
+      "cmake --build --preset macos-dbg --target CriptoGualetQt --parallel && ./out/build/macos-dbg/bin/CriptoGualetQt.app/Contents/MacOS/CriptoGualetQt"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "VCPKG_ROOT": "/Users/erick/vcpkg"
+    },
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "CTest: Run All Tests (macOS Debug)",
+    "command": "ctest",
+    "args": ["--test-dir", "out/build/macos-dbg", "--output-on-failure"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CI": "true"
+    },
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "CTest: Run Preset Tests (macOS Debug)",
+    "command": "ctest",
+    "args": ["--preset", "macos-dbg"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CI": "true"
+    },
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "Run: Current Test File (macOS Debug)",
+    "command": "sh",
+    "args": [
+      "-c",
+      "cmake --build --preset macos-dbg --target \"$ZED_STEM\" --parallel && \"./out/build/macos-dbg/bin/$ZED_STEM\""
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "VCPKG_ROOT": "/Users/erick/vcpkg",
+      "CI": "true"
+    },
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "CMake: Configure (macOS Release)",
+    "command": "cmake",
+    "args": ["--preset", "macos-rel"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "VCPKG_ROOT": "/Users/erick/vcpkg"
+    },
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "CMake: Build (macOS Release)",
+    "command": "cmake",
+    "args": ["--build", "--preset", "macos-rel", "--parallel"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "VCPKG_ROOT": "/Users/erick/vcpkg"
+    },
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "CMake: Reset Local Database",
+    "command": "cmake",
+    "args": ["--build", "--preset", "macos-dbg", "--target", "reset-db"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "CMake: Clean macOS Debug Build",
+    "command": "rm",
+    "args": ["-rf", "out/build/macos-dbg"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  }
+]

@@ -116,6 +116,10 @@ struct TwoFactorSetupData {
 };
 TwoFactorSetupData InitiateTwoFactorSetup(const std::string& username, const std::string& password);
 
+// Clear any pending (unconfirmed) TOTP secret for a user who cancels 2FA setup.
+// Does nothing if 2FA is already enabled.
+bool CancelTwoFactorSetup(const std::string& username);
+
 // Confirm 2FA setup by verifying a TOTP code.
 // This enables 2FA and generates new one-time backup codes. The plaintext codes are
 // returned through outBackupCodes and are never retrievable again.

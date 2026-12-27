@@ -1,0 +1,59 @@
+{
+  "lsp": {
+    "clangd": {
+      "binary": {
+        "arguments": [
+          "--compile-commands-dir=out/build/macos-dbg",
+          "--enable-config=false",
+          "--background-index",
+          "--clang-tidy",
+          "--completion-style=detailed",
+          "--header-insertion=iwyu",
+          "--function-arg-placeholders=true",
+          "--pch-storage=memory",
+          "--query-driver=/usr/bin/clang++,/usr/bin/c++"
+        ]
+      }
+    },
+    "neocmakelsp": {
+      "binary": {
+        "path": "/opt/homebrew/bin/neocmakelsp",
+        "arguments": ["stdio"]
+      }
+    }
+  },
+  "languages": {
+    "C++": {
+      "formatter": "language_server",
+      "inlay_hints": {
+        "enabled": true,
+        "show_type_hints": true,
+        "show_parameter_hints": true
+      }
+    },
+    "C": {
+      "formatter": "language_server",
+      "inlay_hints": {
+        "enabled": true,
+        "show_type_hints": true,
+        "show_parameter_hints": true
+      }
+    }
+  },
+  "inlay_hints": {
+    "enabled": true
+  },
+  "file_types": {
+    "XML": ["*.qrc", "*.ui"],
+    "INI": ["*.conf"]
+  },
+  "terminal": {
+    "env": {
+      "VCPKG_ROOT": "/Users/erick/vcpkg"
+    }
+  },
+  "debugger": {
+    "stepping_granularity": "line",
+    "save_breakpoints": true
+  }
+}

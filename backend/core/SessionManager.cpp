@@ -11,7 +11,7 @@ SessionManager::SessionManager(Database::DatabaseManager& dbManager)
 
 std::string SessionManager::createSession(int userId, const std::string& username,
                                           bool totpAuthenticated) {
-    UserSession session;
+    UserSession session{};
     session.userId = userId;
     session.username = username;
 
