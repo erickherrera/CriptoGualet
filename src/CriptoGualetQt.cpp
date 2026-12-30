@@ -322,7 +322,7 @@ void CriptoGualetQt::setupUI() {
                         std::lock_guard<std::mutex> lock(g_usersMutex);
                         g_currentUser = username.toStdString();
                     }
-                    showWalletScreen();
+                    showTopCryptosPage();
                     statusBar()->showMessage("Mock login successful (testuser)", 3000);
                     m_loginUI->onLoginResult(true, "Mock login successful - testuser authenticated",
                                              QString());
@@ -597,7 +597,7 @@ void CriptoGualetQt::setupUI() {
                     m_walletUI->setUserInfo(
                         username, QString::fromStdString(g_users[stdUsername].walletAddress));
                 }
-                showWalletScreen(m_currentSessionId);
+                showTopCryptosPage();
                 statusBar()->showMessage("Login successful with 2FA", 3000);
             } else {
                 statusBar()->showMessage("TOTP verification failed", 3000);
@@ -774,7 +774,7 @@ void CriptoGualetQt::handleAuthenticationResult(const QString& username, const Q
         m_walletUI->setUserInfo(username,
                                 QString::fromStdString(g_users[stdUsername].walletAddress));
     }
-    showWalletScreen(m_currentSessionId);
+    showTopCryptosPage();
     statusBar()->showMessage("Login successful", 3000);
 
     QString message = QString::fromStdString(response.message);
@@ -877,6 +877,9 @@ void CriptoGualetQt::showWalletScreen(const QString& sessionId) {
     if (m_stackedWidget && m_walletUI) {
         m_stackedWidget->setCurrentWidget(m_walletUI);
     }
+    if (m_sidebar) {
+        m_sidebar->setSelectedPage(QtSidebar::Page::Wallet);
+    }
     updateSidebarVisibility();
     if (statusBar()) {
         std::string currentUser;
@@ -911,6 +914,9 @@ void CriptoGualetQt::showTopCryptosPage() {
     if (m_stackedWidget && m_topCryptosPage) {
         m_stackedWidget->setCurrentWidget(m_topCryptosPage);
         m_topCryptosPage->refreshData();
+    }
+    if (m_sidebar) {
+        m_sidebar->setSelectedPage(QtSidebar::Page::TopCryptos);
     }
     updateSidebarVisibility();
     if (statusBar()) {

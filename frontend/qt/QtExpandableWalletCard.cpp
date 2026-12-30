@@ -34,7 +34,10 @@ QtExpandableWalletCard::QtExpandableWalletCard(QtThemeManager* themeManager, QWi
       m_historyExpandAnimation(nullptr),
       m_isExpanded(false),
       m_isHistoryExpanded(false),
-      m_cryptoSymbol() {
+      m_cryptoSymbol(),
+      m_iconCandidates(),
+      m_iconCandidateIndex(0),
+      m_iconRequestId(0) {
     setupUI();
 
     // The expanded content is revealed by animating its maximum height. The
@@ -251,14 +254,81 @@ void QtExpandableWalletCard::setCryptocurrency(const QString& name, const QStrin
                                         .arg(placeholderColor.name(QColor::HexArgb)));
     }
 
-    // Trigger icon download with proper headers
-    QNetworkRequest request(iconUrl);
+    setIconCandidates({iconUrl});
+}
+
+void QtExpandableWalletCard::setIcon(const QPixmap& pixmap) {
+    if (pixmap.isNull()) {
+        return;
+    }
+
+    // Invalidate any in-flight icon download so it cannot overwrite this icon.
+    ++m_iconRequestId;
+    m_iconCandidates.clear();
+    m_iconCandidateIndex = 0;
+
+    applyIconPixmap(pixmap);
+}
+
+void QtExpandableWalletCard::setIconCandidates(const QStringList& urls) {
+    ++m_iconRequestId;
+    m_iconCandidates = urls;
+    m_iconCandidateIndex = 0;
+
+    if (m_iconCandidates.isEmpty()) {
+        setFallbackIcon();
+        return;
+    }
+
+    startIconDownload(m_iconCandidates.at(m_iconCandidateIndex));
+}
+
+void QtExpandableWalletCard::startIconDownload(const QString& url) {
+    if (!m_networkManager || url.trimmed().isEmpty()) {
+        ++m_iconCandidateIndex;
+        if (m_iconCandidateIndex < m_iconCandidates.size()) {
+            startIconDownload(m_iconCandidates.at(m_iconCandidateIndex));
+        } else {
+            setFallbackIcon();
+        }
+        return;
+    }
+
+    QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::UserAgentHeader, "CriptoGualet/1.0");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
-    if (m_networkManager) {
-        m_networkManager->get(request);
+    QNetworkReply* reply = m_networkManager->get(request);
+    if (reply) {
+        reply->setProperty("iconRequestId", m_iconRequestId);
     }
+}
+
+void QtExpandableWalletCard::applyIconPixmap(const QPixmap& pixmap) {
+    if (!m_cryptoLogo || pixmap.isNull()) {
+        return;
+    }
+
+    // Get device pixel ratio for high DPI support
+    qreal dpr = devicePixelRatioF();
+    int iconSize = 48;  // Display size in logical pixels
+
+    // Calculate the target size in device pixels for crisp rendering
+    int targetSize = qRound(iconSize * dpr);
+
+    // Create a high-quality scaled pixmap using QImage for better interpolation
+    QImage sourceImage = pixmap.toImage();
+
+    // Scale using high-quality bilinear/bicubic interpolation
+    QImage scaledImage = sourceImage.scaled(targetSize, targetSize, Qt::KeepAspectRatio,
+                                            Qt::SmoothTransformation);
+
+    // Convert back to pixmap and set device pixel ratio
+    QPixmap scaledPixmap = QPixmap::fromImage(scaledImage);
+    scaledPixmap.setDevicePixelRatio(dpr);
+
+    m_cryptoLogo->setPixmap(scaledPixmap);
+    m_cryptoLogo->setStyleSheet("background: transparent; border: none;");
 }
 
 void QtExpandableWalletCard::setBalance(const QString& balance) {
@@ -327,47 +397,38 @@ void QtExpandableWalletCard::onIconDownloaded(QNetworkReply* reply) {
         return;
     }
 
+    const quint64 replyRequestId = reply->property("iconRequestId").toULongLong();
+    if (replyRequestId != m_iconRequestId) {
+        reply->deleteLater();
+        return;
+    }
+
     if (reply->error() == QNetworkReply::NoError) {
         QByteArray imageData = reply->readAll();
         QPixmap pixmap;
 
         if (pixmap.loadFromData(imageData)) {
-            // Get device pixel ratio for high DPI support
-            qreal dpr = devicePixelRatioF();
-            int iconSize = 48;  // Display size in logical pixels
-
-            // Calculate the target size in device pixels for crisp rendering
-            int targetSize = qRound(iconSize * dpr);
-
-            // Create a high-quality scaled pixmap using QImage for better
-            // interpolation
-            QImage sourceImage = pixmap.toImage();
-
-            // Scale using high-quality bilinear/bicubic interpolation
-            QImage scaledImage = sourceImage.scaled(targetSize, targetSize, Qt::KeepAspectRatio,
-                                                    Qt::SmoothTransformation);
-
-            // Convert back to pixmap and set device pixel ratio
-            QPixmap scaledPixmap = QPixmap::fromImage(scaledImage);
-            scaledPixmap.setDevicePixelRatio(dpr);
-
-            if (m_cryptoLogo) {
-                m_cryptoLogo->setPixmap(scaledPixmap);
-                m_cryptoLogo->setStyleSheet("background: transparent; border: none;");
-            }
+            applyIconPixmap(pixmap);
 
             qDebug() << "Successfully loaded wallet icon from" << reply->url().toString()
-                     << "Original size:" << pixmap.size() << "Scaled to:" << scaledImage.size();
+                     << "Original size:" << pixmap.size();
+            reply->deleteLater();
+            return;
         } else {
             qDebug() << "Failed to load image data from" << reply->url().toString();
-            setFallbackIcon();
         }
     } else {
         qDebug() << "Network error downloading wallet icon:" << reply->errorString() << "from"
                  << reply->url().toString();
-        setFallbackIcon();
     }
     reply->deleteLater();
+
+    ++m_iconCandidateIndex;
+    if (m_iconCandidateIndex < m_iconCandidates.size()) {
+        startIconDownload(m_iconCandidates.at(m_iconCandidateIndex));
+    } else {
+        setFallbackIcon();
+    }
 }
 
 void QtExpandableWalletCard::setFallbackIcon() {

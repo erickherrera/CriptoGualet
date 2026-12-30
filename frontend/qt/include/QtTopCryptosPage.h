@@ -37,12 +37,15 @@ class QtCryptoCard : public QFrame {
     bool isIconLoaded() const {
         return m_iconLoaded;
     }
+    static QString getCryptoIconUrl(const QString& symbol);
+    static QStringList iconUrlCandidates(const QString& symbol,
+                                         const QString& imageUrl = QString());
+    static QPixmap loadCachedIcon(const QString& symbol);
 
   private:
     void setupUI();
     QString formatPrice(double price);
     QString formatMarketCap(double marketCap);
-    QString getCryptoIconUrl(const QString& symbol) const;
     QStringList buildIconUrlCandidates() const;
     void startIconDownload(const QString& url);
     void applyIconPixmap(const QPixmap& pixmap);

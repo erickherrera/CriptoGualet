@@ -24,6 +24,8 @@ class QtExpandableWalletCard : public QFrame {
 
     // Configuration
     void setCryptocurrency(const QString& name, const QString& symbol, const QString& logoText);
+    void setIcon(const QPixmap& pixmap);
+    void setIconCandidates(const QStringList& urls);
     void setBalance(const QString& balance);
     void setTransactionHistory(const QString& historyHtml);
     void setTokenListWidget(QtTokenListWidget* tokenListWidget);
@@ -56,6 +58,8 @@ class QtExpandableWalletCard : public QFrame {
     void setupUI();
     void updateStyles();
     QString getCryptoIconUrl(const QString& symbol);
+    void startIconDownload(const QString& url);
+    void applyIconPixmap(const QPixmap& pixmap);
     void setFallbackIcon();
     int currentContentHeight() const;
     int currentHistoryHeight() const;
@@ -91,4 +95,7 @@ class QtExpandableWalletCard : public QFrame {
     bool m_isExpanded;
     bool m_isHistoryExpanded;
     QString m_cryptoSymbol;
+    QStringList m_iconCandidates;
+    int m_iconCandidateIndex;
+    quint64 m_iconRequestId;
 };

@@ -342,9 +342,8 @@ void QtCryptoCard::loadIcon(const QString& symbol) {
 
     // Check the on-disk cache only when a card is actually about to load. This
     // avoids reading 100 cache files on the UI thread during every refresh.
-    const QPixmap diskIcon = loadIconFromDiskCache(m_currentSymbol);
+    const QPixmap diskIcon = loadCachedIcon(m_currentSymbol);
     if (!diskIcon.isNull()) {
-        iconMemoryCache().insert(iconCacheKey(m_currentSymbol), diskIcon);
         applyIconPixmap(diskIcon);
         m_iconLoaded = true;
         return;
@@ -362,7 +361,25 @@ void QtCryptoCard::loadIcon(const QString& symbol) {
     startIconDownload(m_iconCandidates.at(m_iconCandidateIndex));
 }
 
-QStringList QtCryptoCard::buildIconUrlCandidates() const {
+QPixmap QtCryptoCard::loadCachedIcon(const QString& symbol) {
+    const QString key = iconCacheKey(symbol);
+    if (key.isEmpty()) {
+        return QPixmap();
+    }
+
+    auto cachedIt = iconMemoryCache().constFind(key);
+    if (cachedIt != iconMemoryCache().constEnd() && !cachedIt.value().isNull()) {
+        return cachedIt.value();
+    }
+
+    const QPixmap diskIcon = loadIconFromDiskCache(key);
+    if (!diskIcon.isNull()) {
+        iconMemoryCache().insert(key, diskIcon);
+    }
+    return diskIcon;
+}
+
+QStringList QtCryptoCard::iconUrlCandidates(const QString& symbol, const QString& imageUrl) {
     QStringList urls;
 
     const auto addCandidate = [&urls](const QString& url) {
@@ -373,11 +390,11 @@ QStringList QtCryptoCard::buildIconUrlCandidates() const {
     };
 
     // 1) The exact CDN URL returned by CoinGecko's markets endpoint.
-    addCandidate(m_currentImageUrl);
+    addCandidate(imageUrl);
 
     // 2) Symbol-based CDNs. These do not depend on CoinGecko's internal image
     //    IDs, so they keep working when CoinGecko rotates asset filenames.
-    const QString lowerSymbol = m_currentSymbol.toLower();
+    const QString lowerSymbol = symbol.trimmed().toLower();
     if (!lowerSymbol.isEmpty()) {
         addCandidate(QStringLiteral("https://assets.coincap.io/assets/icons/%1@2x.png")
                          .arg(lowerSymbol));
@@ -388,9 +405,13 @@ QStringList QtCryptoCard::buildIconUrlCandidates() const {
     }
 
     // 3) Legacy CoinGecko static mapping, if we know this symbol.
-    addCandidate(getCryptoIconUrl(m_currentSymbol));
+    addCandidate(getCryptoIconUrl(symbol));
 
     return urls;
+}
+
+QStringList QtCryptoCard::buildIconUrlCandidates() const {
+    return iconUrlCandidates(m_currentSymbol, m_currentImageUrl);
 }
 
 void QtCryptoCard::startIconDownload(const QString& url) {
@@ -433,7 +454,7 @@ void QtCryptoCard::applyIconPixmap(const QPixmap& pixmap) {
     m_iconLabel->setPixmap(pixmap);
 }
 
-QString QtCryptoCard::getCryptoIconUrl(const QString& symbol) const {
+QString QtCryptoCard::getCryptoIconUrl(const QString& symbol) {
     // Use CoinGecko assets API
     // Format: https://assets.coingecko.com/coins/images/{id}/large/{coin}.png
     // Expanded to cover top 100+ cryptocurrencies

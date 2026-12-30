@@ -46,10 +46,6 @@ class QtSettingsUI : public QWidget {
   private slots:
     void onEnable2FAClicked();
     void onDisable2FAClicked();
-    void onSaveAdvancedSettings();
-    void onTestRpcConnection();
-    void onDetectHardwareWallets();
-    void onImportHardwareXpub();
 
   private:
     void setupUI();
@@ -57,7 +53,6 @@ class QtSettingsUI : public QWidget {
     void updateStyles();
     void updateScrollAreaWidth();
     void loadAdvancedSettings();
-    void updateHardwareWalletStatus(const QString& message, bool success);
 
     QtThemeManager* m_themeManager;
     QVBoxLayout* m_mainLayout;
@@ -83,21 +78,6 @@ class QtSettingsUI : public QWidget {
     Repository::SettingsRepository* m_settingsRepository;
     int m_currentUserId;
 
-    QComboBox* m_btcProviderSelector;
-    QLineEdit* m_btcRpcUrlEdit;
-    QLineEdit* m_btcRpcUsernameEdit;
-    QLineEdit* m_btcRpcPasswordEdit;
-    QCheckBox* m_btcAllowInsecureCheck;
-    QCheckBox* m_btcEnableFallbackCheck;
     QLabel* m_btcProviderStatusLabel;
-    QPushButton* m_btcTestConnectionButton;
-    QPushButton* m_btcSaveSettingsButton;
-
-    QComboBox* m_hardwareWalletSelector;
-    QLineEdit* m_hardwareDerivationPathEdit;
-    QCheckBox* m_hardwareUseTestnetCheck;
-    QPushButton* m_hardwareDetectButton;
-    QPushButton* m_hardwareImportXpubButton;
     QLabel* m_hardwareStatusLabel;
-    QLineEdit* m_hardwareXpubDisplay;
 };

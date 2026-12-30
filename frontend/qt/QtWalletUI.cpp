@@ -10,6 +10,7 @@
 #include "QtTokenCard.h"
 #include "QtTokenImportDialog.h"
 #include "QtTokenListWidget.h"
+#include "QtTopCryptosPage.h"
 #include <QtConcurrent/QtConcurrent>
 #include <QPointer>
 #include <QScopeGuard>
@@ -432,6 +433,12 @@ void QtWalletUI::createActionButtons() {
         // Create USDC wallet card
         m_usdcWalletCard = new QtExpandableWalletCard(m_themeManager, m_scrollContent);
         m_usdcWalletCard->setCryptocurrency("USD Coin", "USDC", "$");
+        const QPixmap cachedUsdcIcon = QtCryptoCard::loadCachedIcon("USDC");
+        if (!cachedUsdcIcon.isNull()) {
+            m_usdcWalletCard->setIcon(cachedUsdcIcon);
+        } else {
+            m_usdcWalletCard->setIconCandidates(QtCryptoCard::iconUrlCandidates("USDC"));
+        }
         m_usdcWalletCard->setBalance("0.00 USDC");
         m_usdcWalletCard->setTransactionHistory(
             "No transactions yet.<br><br>USDC (USD Coin) is a stablecoin pegged to "

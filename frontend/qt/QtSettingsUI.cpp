@@ -37,6 +37,7 @@
 #include <QPen>
 #include <QPixmap>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -48,6 +49,7 @@
 #include <QVariant>
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -100,6 +102,71 @@ constexpr const char* kSettingsRpcUsernameKey = "btc.rpc.username";
 constexpr const char* kSettingsRpcPasswordKey = "btc.rpc.password";
 constexpr const char* kSettingsRpcAllowInsecureKey = "btc.rpc.allow_insecure";
 constexpr const char* kSettingsProviderFallbackKey = "btc.provider.fallback";
+
+QSize configureHalfScreenDialogCard(QDialog* dialog, QFrame* card, const QString& objectName,
+                                    QWidget* owner, QtThemeManager* themeManager) {
+    QScreen* activeScreen = owner ? owner->screen() : nullptr;
+    if (!activeScreen) {
+        activeScreen = QGuiApplication::primaryScreen();
+    }
+
+    if (activeScreen) {
+        dialog->setGeometry(activeScreen->geometry());
+    } else if (owner) {
+        dialog->resize(owner->size());
+    }
+
+    const QSize displaySize = activeScreen
+                                  ? activeScreen->availableGeometry().size()
+                                  : (owner ? owner->size() : QSize(1280, 720));
+    const QSize cardSize(qMax(1, qRound(displaySize.width() * 0.5)),
+                         qMax(1, qRound(displaySize.height() * 0.5)));
+
+    card->setObjectName(objectName);
+    card->setFixedSize(cardSize);
+
+    const QString cardStyle = QString(R"(
+        QFrame#%1 {
+            background-color: %2;
+            border-radius: 4px;
+            border: 1px solid %3;
+        }
+    )")
+                                  .arg(objectName)
+                                  .arg(themeManager->surfaceColor().name())
+                                  .arg(themeManager->secondaryColor().name());
+    card->setStyleSheet(cardStyle);
+
+    QGraphicsDropShadowEffect* shadow = new QGraphicsDropShadowEffect(card);
+    shadow->setBlurRadius(24);
+    shadow->setColor(QColor(0, 0, 0, 80));
+    shadow->setOffset(0, 6);
+    card->setGraphicsEffect(shadow);
+
+    return cardSize;
+}
+
+QScrollArea* createDialogScrollArea(QWidget* parent, QWidget** outContent,
+                                    QVBoxLayout** outLayout) {
+    QScrollArea* scrollArea = new QScrollArea(parent);
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scrollArea->setStyleSheet(
+        "QScrollArea { background: transparent; border: none; }"
+        "QScrollArea > QWidget > QWidget { background: transparent; }");
+
+    QWidget* content = new QWidget(scrollArea);
+    content->setStyleSheet("background: transparent;");
+    QVBoxLayout* layout = new QVBoxLayout(content);
+    layout->setContentsMargins(0, 0, 4, 0);
+    layout->setSpacing(12);
+    scrollArea->setWidget(content);
+
+    *outContent = content;
+    *outLayout = layout;
+    return scrollArea;
+}
 
 QIcon createThemeSwatchIcon(const QColor& bgColor, const QColor& accentColor,
                             const QColor& borderColor) {
@@ -198,22 +265,8 @@ QtSettingsUI::QtSettingsUI(QWidget* parent)
       m_walletRepository(nullptr),
       m_settingsRepository(nullptr),
       m_currentUserId(-1),
-      m_btcProviderSelector(nullptr),
-      m_btcRpcUrlEdit(nullptr),
-      m_btcRpcUsernameEdit(nullptr),
-      m_btcRpcPasswordEdit(nullptr),
-      m_btcAllowInsecureCheck(nullptr),
-      m_btcEnableFallbackCheck(nullptr),
       m_btcProviderStatusLabel(nullptr),
-      m_btcTestConnectionButton(nullptr),
-      m_btcSaveSettingsButton(nullptr),
-      m_hardwareWalletSelector(nullptr),
-      m_hardwareDerivationPathEdit(nullptr),
-      m_hardwareUseTestnetCheck(nullptr),
-      m_hardwareDetectButton(nullptr),
-      m_hardwareImportXpubButton(nullptr),
-      m_hardwareStatusLabel(nullptr),
-      m_hardwareXpubDisplay(nullptr) {
+      m_hardwareStatusLabel(nullptr) {
     setupUI();
     applyTheme();
     update2FAStatus();
@@ -520,13 +573,6 @@ void QtSettingsUI::setupUI() {
         dialog->setWindowTitle("Configure Bitcoin Node");
         dialog->setModal(true);
 
-        // Fullscreen/Parent overlay sizing
-        if (auto* screen = QGuiApplication::primaryScreen()) {
-            dialog->resize(screen->size());
-        } else {
-            dialog->resize(this->size());
-        }
-
         dialog->setWindowFlags(Qt::FramelessWindowHint | Qt::Dialog);
         dialog->setAttribute(Qt::WA_TranslucentBackground);
         dialog->setStyleSheet("QDialog { background-color: rgba(0, 0, 0, 150); }");
@@ -536,37 +582,18 @@ void QtSettingsUI::setupUI() {
         dialogLayout->setContentsMargins(0, 0, 0, 0);
         dialogLayout->setAlignment(Qt::AlignCenter);
 
-        // Card Frame
+        // Card Frame (50% of active display, rectangular standard dialog shape)
         QFrame* card = new QFrame(dialog);
-        card->setObjectName("rpcCard");
-        card->setMinimumWidth(500);
-        card->setMaximumWidth(600);
-
-        QString cardStyle = QString(R"(
-          QFrame#rpcCard {
-              background-color: %1;
-              border-radius: 16px;
-              border: 1px solid %2;
-          }
-      )")
-                                .arg(m_themeManager->surfaceColor().name())
-                                .arg(m_themeManager->secondaryColor().name());
-        card->setStyleSheet(cardStyle);
-
-        // Drop shadow
-        QGraphicsDropShadowEffect* shadow = new QGraphicsDropShadowEffect(card);
-        shadow->setBlurRadius(30);
-        shadow->setColor(QColor(0, 0, 0, 80));
-        shadow->setOffset(0, 8);
-        card->setGraphicsEffect(shadow);
+        configureHalfScreenDialogCard(dialog, card, QStringLiteral("rpcCard"), this,
+                                      m_themeManager);
 
         QVBoxLayout* cardLayout = new QVBoxLayout(card);
-        cardLayout->setContentsMargins(30, 30, 30, 30);
-        cardLayout->setSpacing(20);
+        cardLayout->setContentsMargins(24, 20, 24, 20);
+        cardLayout->setSpacing(12);
 
         // Header
         QLabel* titleLabel = new QLabel("Bitcoin Node Configuration", card);
-        titleLabel->setStyleSheet(QString("font-size: 22px; font-weight: 700; color: %1;")
+        titleLabel->setStyleSheet(QString("font-size: 20px; font-weight: 700; color: %1;")
                                       .arg(m_themeManager->textColor().name()));
         cardLayout->addWidget(titleLabel);
 
@@ -574,18 +601,24 @@ void QtSettingsUI::setupUI() {
             new QLabel("Connect to BlockCypher's public API or your own Bitcoin Core node.", card);
         descLabel->setWordWrap(true);
         descLabel->setStyleSheet(
-            QString("font-size: 14px; color: %1;").arg(m_themeManager->subtitleColor().name()));
+            QString("font-size: 13px; color: %1;").arg(m_themeManager->subtitleColor().name()));
         cardLayout->addWidget(descLabel);
 
+        // Scrollable form body so controls never clip on smaller displays
+        QWidget* formContent = nullptr;
+        QVBoxLayout* formLayout = nullptr;
+        QScrollArea* formScrollArea = createDialogScrollArea(card, &formContent, &formLayout);
+        cardLayout->addWidget(formScrollArea, 1);
+
         // Form Content
-        QComboBox* providerSelector = new QComboBox(card);
+        QComboBox* providerSelector = new QComboBox(formContent);
         providerSelector->addItem("BlockCypher (default)", "blockcypher");
         providerSelector->addItem("Bitcoin Core RPC", "rpc");
 
-        QFrame* rpcFrame = new QFrame(card);
+        QFrame* rpcFrame = new QFrame(formContent);
         QVBoxLayout* rpcLayout = new QVBoxLayout(rpcFrame);
         rpcLayout->setContentsMargins(0, 0, 0, 0);
-        rpcLayout->setSpacing(12);
+        rpcLayout->setSpacing(10);
 
         QLineEdit* urlEdit = new QLineEdit(rpcFrame);
         urlEdit->setPlaceholderText("RPC URL (e.g., http://127.0.0.1:8332)");
@@ -607,26 +640,51 @@ void QtSettingsUI::setupUI() {
         rpcLayout->addWidget(insecureCheck);
         rpcLayout->addWidget(fallbackCheck);
 
-        cardLayout->addWidget(new QLabel("Provider Type:", card));
-        cardLayout->addWidget(providerSelector);
-        cardLayout->addWidget(rpcFrame);
+        formLayout->addWidget(new QLabel("Provider Type:", formContent));
+        formLayout->addWidget(providerSelector);
+        formLayout->addWidget(rpcFrame);
+        formLayout->addStretch();
 
         // Load current settings
         std::vector<std::string> keys = {
             kSettingsProviderTypeKey, kSettingsRpcUrlKey,           kSettingsRpcUsernameKey,
             kSettingsRpcPasswordKey,  kSettingsRpcAllowInsecureKey, kSettingsProviderFallbackKey};
-        auto settings = m_settingsRepository->getUserSettings(m_currentUserId, keys).data;
+        std::map<std::string, std::string> settings;
+        auto settingsResult = m_settingsRepository->getUserSettings(m_currentUserId, keys);
+        if (settingsResult.success) {
+            settings = settingsResult.data;
+        } else {
+            QMessageBox::warning(dialog, "Load Warning",
+                                 "Unable to load existing provider settings. Showing defaults.");
+        }
 
-        QString currentProvider = QString::fromStdString(settings[kSettingsProviderTypeKey]);
-        if (currentProvider.isEmpty())
-            currentProvider = "blockcypher";
-        providerSelector->setCurrentIndex(providerSelector->findData(currentProvider));
+        auto findSetting = [&settings](const char* key) -> std::optional<std::string> {
+            auto it = settings.find(key);
+            if (it == settings.end()) {
+                return std::nullopt;
+            }
+            return it->second;
+        };
 
-        urlEdit->setText(QString::fromStdString(settings[kSettingsRpcUrlKey]));
-        userEdit->setText(QString::fromStdString(settings[kSettingsRpcUsernameKey]));
-        passEdit->setText(QString::fromStdString(settings[kSettingsRpcPasswordKey]));
-        insecureCheck->setChecked(settings[kSettingsRpcAllowInsecureKey] == "true");
-        fallbackCheck->setChecked(settings[kSettingsProviderFallbackKey] == "true");
+        QString currentProvider =
+            QString::fromStdString(findSetting(kSettingsProviderTypeKey).value_or("blockcypher"))
+                .trimmed();
+        int providerIndex = providerSelector->findData(currentProvider);
+        providerSelector->setCurrentIndex(providerIndex >= 0 ? providerIndex : 0);
+
+        urlEdit->setText(QString::fromStdString(findSetting(kSettingsRpcUrlKey).value_or("")));
+        userEdit->setText(
+            QString::fromStdString(findSetting(kSettingsRpcUsernameKey).value_or("")));
+        passEdit->setText(
+            QString::fromStdString(findSetting(kSettingsRpcPasswordKey).value_or("")));
+        // SECURITY: Match CriptoGualetQt::applyBitcoinProviderSettings defaults:
+        // allowInsecureHttp defaults to false; enableFallback defaults to true.
+        const auto allowInsecureVal = findSetting(kSettingsRpcAllowInsecureKey);
+        insecureCheck->setChecked(allowInsecureVal.has_value() &&
+                                  (*allowInsecureVal == "true" || *allowInsecureVal == "1"));
+        const auto fallbackVal = findSetting(kSettingsProviderFallbackKey);
+        fallbackCheck->setChecked(!fallbackVal.has_value() || *fallbackVal == "true" ||
+                                  *fallbackVal == "1");
 
         // Logic to show/hide RPC fields
         auto updateVisibility = [=](int index) {
@@ -678,43 +736,70 @@ void QtSettingsUI::setupUI() {
         btnLayout->addWidget(cancelBtn);
         btnLayout->addWidget(saveBtn);
 
-        cardLayout->addStretch();
         cardLayout->addLayout(btnLayout);
         dialogLayout->addWidget(card);
 
         // Connect Buttons
         connect(cancelBtn, &QPushButton::clicked, dialog, &QDialog::reject);
 
-        connect(testBtn, &QPushButton::clicked, [=]() {
-            // Disable UI during test
-            testBtn->setEnabled(false);
-            testBtn->setText("Testing...");
-
-            QString typeStr = providerSelector->currentData().toString();
-            BitcoinProviders::ProviderConfig config;
-
-            // Set network to match application default (or make configurable later)
+        auto validateAndBuildConfig =
+            [=](BitcoinProviders::ProviderConfig& config) -> bool {
+            const QString typeStr = providerSelector->currentData().toString().trimmed();
+            // Match the application's default Bitcoin network.
             config.network = "btc/test3";
 
             if (typeStr == "rpc") {
-                config.type = BitcoinProviders::ProviderType::BitcoinRpc;
-                config.rpcUrl = urlEdit->text().trimmed().toStdString();
-                config.rpcUsername = userEdit->text().trimmed().toStdString();
-                config.rpcPassword = passEdit->text().toStdString();
-                config.allowInsecureHttp = insecureCheck->isChecked();
-                config.enableFallback = fallbackCheck->isChecked();
+                const QString rpcUrl = urlEdit->text().trimmed();
+                const QString rpcUsername = userEdit->text().trimmed();
+                const QString rpcPassword = passEdit->text();
+                const bool allowInsecure = insecureCheck->isChecked();
+                const bool enableFallback = fallbackCheck->isChecked();
 
-                if (config.rpcUrl.empty()) {
-                    QMessageBox::warning(dialog, "Missing URL", "Please enter RPC URL.");
-                    testBtn->setEnabled(true);
-                    testBtn->setText("Test Connection");
-                    return;
+                if (rpcUrl.isEmpty()) {
+                    QMessageBox::warning(dialog, "Missing URL", "Please enter an RPC URL.");
+                    return false;
+                }
+
+                if (rpcUrl.startsWith("http://", Qt::CaseInsensitive) && !allowInsecure) {
+                    QMessageBox::warning(
+                        dialog, "Insecure RPC URL",
+                        "This RPC URL uses HTTP. Enable 'Allow HTTP (Insecure)' for a local "
+                        "loopback node, or use HTTPS.");
+                    return false;
+                }
+
+                config.type = BitcoinProviders::ProviderType::BitcoinRpc;
+                config.rpcUrl = rpcUrl.toStdString();
+                config.rpcUsername = rpcUsername.toStdString();
+                config.rpcPassword = rpcPassword.toStdString();
+                config.allowInsecureHttp = allowInsecure;
+                config.enableFallback = enableFallback;
+
+                if (!BitcoinProviders::CreateProvider(config)) {
+                    QMessageBox::warning(
+                        dialog, "Invalid RPC Configuration",
+                        "Please check your RPC settings.\n\n"
+                        "• URL must use HTTPS, or loopback HTTP (localhost / 127.0.0.1 / [::1]) "
+                        "when 'Allow HTTP (Insecure)' is enabled.\n"
+                        "• URL must not contain credentials (@), fragments (#), or whitespace.\n"
+                        "• Username must not contain ':'.");
+                    return false;
                 }
             } else {
                 config.type = BitcoinProviders::ProviderType::BlockCypher;
-                // BlockCypher token could be retrieved from settings if we had a field for it
-                // For now, it uses the default (empty/free tier)
             }
+            return true;
+        };
+
+        connect(testBtn, &QPushButton::clicked, [=]() {
+            BitcoinProviders::ProviderConfig config;
+            if (!validateAndBuildConfig(config)) {
+                return;
+            }
+
+            // Disable UI during test
+            testBtn->setEnabled(false);
+            testBtn->setText("Testing...");
 
             // Run test in background to avoid freezing UI
             QFutureWatcher<std::pair<bool, std::string>>* watcher =
@@ -738,41 +823,67 @@ void QtSettingsUI::setupUI() {
                 }
             });
 
-            connect(watcher, &QFutureWatcher<std::pair<bool, std::string>>::finished, [=]() {
-                auto result = watcher->result();
-                testBtn->setEnabled(true);
-                testBtn->setText("Test Connection");
+            QPointer<QDialog> safeDialog(dialog);
+            QPointer<QPushButton> safeTestBtn(testBtn);
+            connect(watcher, &QFutureWatcher<std::pair<bool, std::string>>::finished,
+                    [safeDialog, safeTestBtn, watcher]() {
+                        auto result = watcher->result();
+                        watcher->deleteLater();
+                        if (!safeDialog || !safeTestBtn) {
+                            return;
+                        }
+                        safeTestBtn->setEnabled(true);
+                        safeTestBtn->setText("Test Connection");
 
-                if (result.first) {
-                    QMessageBox::information(dialog, "Success",
-                                             QString::fromStdString(result.second));
-                } else {
-                    QMessageBox::warning(dialog, "Connection Failed",
-                                         QString::fromStdString(result.second));
-                }
-                watcher->deleteLater();
-            });
+                        if (result.first) {
+                            QMessageBox::information(safeDialog, "Success",
+                                                     QString::fromStdString(result.second));
+                        } else {
+                            QMessageBox::warning(safeDialog, "Connection Failed",
+                                                 QString::fromStdString(result.second));
+                        }
+                    });
 
             watcher->setFuture(future);
         });
 
-        connect(saveBtn, &QPushButton::clicked, [=]() {
-            QString type = providerSelector->currentData().toString();
-            m_settingsRepository->setUserSetting(m_currentUserId, kSettingsProviderTypeKey,
-                                                 type.toStdString());
-
-            if (type == "rpc") {
-                m_settingsRepository->setUserSetting(m_currentUserId, kSettingsRpcUrlKey,
-                                                     urlEdit->text().toStdString());
-                m_settingsRepository->setUserSetting(m_currentUserId, kSettingsRpcUsernameKey,
-                                                     userEdit->text().toStdString());
-                m_settingsRepository->setUserSetting(m_currentUserId, kSettingsRpcPasswordKey,
-                                                     passEdit->text().toStdString());
-                m_settingsRepository->setUserSetting(m_currentUserId, kSettingsRpcAllowInsecureKey,
-                                                     insecureCheck->isChecked() ? "true" : "false");
-                m_settingsRepository->setUserSetting(m_currentUserId, kSettingsProviderFallbackKey,
-                                                     fallbackCheck->isChecked() ? "true" : "false");
+        connect(saveBtn, &QPushButton::clicked, [=, this]() {
+            BitcoinProviders::ProviderConfig config;
+            if (!validateAndBuildConfig(config)) {
+                return;
             }
+
+            const QString type = providerSelector->currentData().toString().trimmed();
+            const QString rpcUrl = urlEdit->text().trimmed();
+            const QString rpcUsername = userEdit->text().trimmed();
+            const QString rpcPassword = passEdit->text();
+            const bool allowInsecure = insecureCheck->isChecked();
+            const bool enableFallback = fallbackCheck->isChecked();
+
+            auto saveSetting = [this](const char* key, const std::string& value) -> bool {
+                return m_settingsRepository->setUserSetting(m_currentUserId, key, value).success;
+            };
+
+            bool allSaved = saveSetting(kSettingsProviderTypeKey, type.toStdString());
+            if (allSaved && type == "rpc") {
+                allSaved = saveSetting(kSettingsRpcUrlKey, rpcUrl.toStdString()) &&
+                           saveSetting(kSettingsRpcUsernameKey, rpcUsername.toStdString()) &&
+                           saveSetting(kSettingsRpcPasswordKey, rpcPassword.toStdString()) &&
+                           saveSetting(kSettingsRpcAllowInsecureKey,
+                                       allowInsecure ? "true" : "false") &&
+                           saveSetting(kSettingsProviderFallbackKey,
+                                       enableFallback ? "true" : "false");
+            }
+
+            if (!allSaved) {
+                QMessageBox::warning(
+                    dialog, "Save Failed",
+                    "Failed to persist Bitcoin provider settings. Please try again.");
+                return;
+            }
+
+            emit bitcoinProviderSettingsChanged(type, rpcUrl, rpcUsername, rpcPassword,
+                                                allowInsecure, enableFallback);
 
             dialog->accept();
             loadAdvancedSettings();  // Refresh main UI summary
@@ -812,25 +923,6 @@ void QtSettingsUI::setupUI() {
 
     m_mainLayout->addWidget(walletGroup);
 
-    // Initialize pointers that are no longer in main UI
-    m_btcProviderSelector = nullptr;
-    m_btcRpcUrlEdit = nullptr;
-    m_btcRpcUsernameEdit = nullptr;
-    m_btcRpcPasswordEdit = nullptr;
-    m_btcAllowInsecureCheck = nullptr;
-    m_btcEnableFallbackCheck = nullptr;
-    m_btcTestConnectionButton = nullptr;
-    m_btcSaveSettingsButton = nullptr;
-
-    // These will be managed by the dialog now, but we keep the members for the existing slots if
-    // needed or we refactor the slots. For now, init to nullptr.
-    m_hardwareWalletSelector = nullptr;
-    m_hardwareDerivationPathEdit = nullptr;
-    m_hardwareUseTestnetCheck = nullptr;
-    m_hardwareDetectButton = nullptr;
-    m_hardwareImportXpubButton = nullptr;
-    m_hardwareXpubDisplay = nullptr;
-
     // Connect configuration button
     connect(configureHardwareButton, &QPushButton::clicked, this, [this]() {
         if (!m_settingsRepository || m_currentUserId <= 0) {
@@ -843,12 +935,6 @@ void QtSettingsUI::setupUI() {
         dialog->setWindowTitle("Configure Hardware Wallet");
         dialog->setModal(true);
 
-        if (auto* screen = QGuiApplication::primaryScreen()) {
-            dialog->resize(screen->size());
-        } else {
-            dialog->resize(this->size());
-        }
-
         dialog->setWindowFlags(Qt::FramelessWindowHint | Qt::Dialog);
         dialog->setAttribute(Qt::WA_TranslucentBackground);
         dialog->setStyleSheet("QDialog { background-color: rgba(0, 0, 0, 150); }");
@@ -857,57 +943,46 @@ void QtSettingsUI::setupUI() {
         dialogLayout->setContentsMargins(0, 0, 0, 0);
         dialogLayout->setAlignment(Qt::AlignCenter);
 
+        // Card Frame (50% of active display, rectangular standard dialog shape)
         QFrame* card = new QFrame(dialog);
-        card->setObjectName("hwCard");
-        card->setMinimumWidth(500);
-        card->setMaximumWidth(600);
-
-        QString cardStyle = QString(R"(
-          QFrame#hwCard {
-              background-color: %1;
-              border-radius: 16px;
-              border: 1px solid %2;
-          }
-      )")
-                                .arg(m_themeManager->surfaceColor().name())
-                                .arg(m_themeManager->secondaryColor().name());
-        card->setStyleSheet(cardStyle);
-
-        QGraphicsDropShadowEffect* shadow = new QGraphicsDropShadowEffect(card);
-        shadow->setBlurRadius(30);
-        shadow->setColor(QColor(0, 0, 0, 80));
-        shadow->setOffset(0, 8);
-        card->setGraphicsEffect(shadow);
+        configureHalfScreenDialogCard(dialog, card, QStringLiteral("hwCard"), this, m_themeManager);
 
         QVBoxLayout* cardLayout = new QVBoxLayout(card);
-        cardLayout->setContentsMargins(30, 30, 30, 30);
-        cardLayout->setSpacing(20);
+        cardLayout->setContentsMargins(24, 20, 24, 20);
+        cardLayout->setSpacing(12);
 
         // Header
         QLabel* titleLabel = new QLabel("Hardware Wallet Setup", card);
-        titleLabel->setStyleSheet(QString("font-size: 22px; font-weight: 700; color: %1;")
+        titleLabel->setStyleSheet(QString("font-size: 20px; font-weight: 700; color: %1;")
                                       .arg(m_themeManager->textColor().name()));
         cardLayout->addWidget(titleLabel);
 
         QLabel* descLabel = new QLabel("Connect your Trezor, Ledger, or Coldcard via USB.", card);
         descLabel->setWordWrap(true);
         descLabel->setStyleSheet(
-            QString("font-size: 14px; color: %1;").arg(m_themeManager->subtitleColor().name()));
+            QString("font-size: 13px; color: %1;").arg(m_themeManager->subtitleColor().name()));
         cardLayout->addWidget(descLabel);
 
+        // Scrollable form body so controls never clip on smaller displays
+        QWidget* formContent = nullptr;
+        QVBoxLayout* formLayout = nullptr;
+        QScrollArea* formScrollArea = createDialogScrollArea(card, &formContent, &formLayout);
+        cardLayout->addWidget(formScrollArea, 1);
+
         // Controls
-        QComboBox* deviceSelector = new QComboBox(card);
+        QComboBox* deviceSelector = new QComboBox(formContent);
 
-        QPushButton* detectBtn = new QPushButton("Detect Devices", card);
+        QPushButton* detectBtn = new QPushButton("Detect Devices", formContent);
 
-        QLineEdit* pathEdit = new QLineEdit(card);
+        QLineEdit* pathEdit = new QLineEdit(formContent);
         pathEdit->setText("m/84'/0'/0'");
         pathEdit->setPlaceholderText("Derivation Path (e.g. m/84'/0'/0')");
 
-        QCheckBox* testnetCheck = new QCheckBox("Use Testnet (btc/test3)", card);
+        QCheckBox* testnetCheck = new QCheckBox("Use Testnet (btc/test3)", formContent);
         testnetCheck->setChecked(true);
 
-        QLabel* statusLbl = new QLabel("Connect device and click Detect.", card);
+        QLabel* statusLbl = new QLabel("Connect device and click Detect.", formContent);
+        statusLbl->setWordWrap(true);
         statusLbl->setStyleSheet(QString("color: %1;").arg(m_themeManager->subtitleColor().name()));
 
         // Styling
@@ -934,16 +1009,17 @@ void QtSettingsUI::setupUI() {
 
         detectBtn->setStyleSheet(m_themeManager->getButtonStyleSheet());
 
-        cardLayout->addWidget(new QLabel("Device Selection:", card));
+        formLayout->addWidget(new QLabel("Device Selection:", formContent));
         QHBoxLayout* selLayout = new QHBoxLayout();
         selLayout->addWidget(deviceSelector, 1);
         selLayout->addWidget(detectBtn);
-        cardLayout->addLayout(selLayout);
+        formLayout->addLayout(selLayout);
 
-        cardLayout->addWidget(new QLabel("Derivation Path:", card));
-        cardLayout->addWidget(pathEdit);
-        cardLayout->addWidget(testnetCheck);
-        cardLayout->addWidget(statusLbl);
+        formLayout->addWidget(new QLabel("Derivation Path:", formContent));
+        formLayout->addWidget(pathEdit);
+        formLayout->addWidget(testnetCheck);
+        formLayout->addWidget(statusLbl);
+        formLayout->addStretch();
 
         // Buttons
         QHBoxLayout* actionLayout = new QHBoxLayout();
@@ -957,113 +1033,299 @@ void QtSettingsUI::setupUI() {
         actionLayout->addWidget(cancelBtn);
         actionLayout->addWidget(importBtn);
 
-        cardLayout->addStretch();
         cardLayout->addLayout(actionLayout);
         dialogLayout->addWidget(card);
 
-        // Logic: Detect Devices
+        // Logic: Detect Devices (async to keep UI responsive)
         connect(detectBtn, &QPushButton::clicked, [=]() {
+            detectBtn->setEnabled(false);
+            importBtn->setEnabled(false);
             statusLbl->setText("Scanning for devices...");
-            QProcess process;
-            process.start("hwi", QStringList() << "enumerate");
-            if (!process.waitForFinished(10000)) {
-                statusLbl->setText("Error: Detection timed out.");
-                return;
-            }
 
-            QString output = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
-            if (output.isEmpty()) {
-                statusLbl->setText("No devices found.");
-                return;
-            }
+            QProcess* process = new QProcess(dialog);
+            QTimer* timeoutTimer = new QTimer(process);
+            timeoutTimer->setSingleShot(true);
+            timeoutTimer->setInterval(10000);
 
-            QJsonParseError err;
-            QJsonDocument doc = QJsonDocument::fromJson(output.toUtf8(), &err);
-            if (err.error != QJsonParseError::NoError || !doc.isArray()) {
-                statusLbl->setText("Error parsing HWI response.");
-                return;
-            }
+            QPointer<QDialog> safeDialog(dialog);
+            QPointer<QComboBox> safeSelector(deviceSelector);
+            QPointer<QLabel> safeStatus(statusLbl);
+            QPointer<QPushButton> safeDetectBtn(detectBtn);
+            QPointer<QPushButton> safeImportBtn(importBtn);
+            auto finishedFlag = std::make_shared<bool>(false);
 
-            deviceSelector->clear();
-            for (const auto& val : doc.array()) {
-                QJsonObject obj = val.toObject();
-                QString type = obj["type"].toString();
-                QString model = obj["model"].toString();
-                QString label = model.isEmpty() ? type : model;
+            auto restoreButtons = [safeDetectBtn, safeImportBtn]() {
+                if (safeDetectBtn) {
+                    safeDetectBtn->setEnabled(true);
+                }
+                if (safeImportBtn) {
+                    safeImportBtn->setEnabled(true);
+                }
+            };
 
-                QVariantMap data;
-                data["fingerprint"] = obj["fingerprint"].toString();
-                deviceSelector->addItem(label, data);
-            }
+            connect(timeoutTimer, &QTimer::timeout, process,
+                    [process, safeStatus, restoreButtons, finishedFlag]() {
+                        if (*finishedFlag) {
+                            return;
+                        }
+                        *finishedFlag = true;
+                        process->kill();
+                        if (safeStatus) {
+                            safeStatus->setText("Error: Detection timed out.");
+                        }
+                        restoreButtons();
+                        process->deleteLater();
+                    });
 
-            if (deviceSelector->count() > 0) {
-                statusLbl->setText(QString("Found %1 device(s).").arg(deviceSelector->count()));
-            } else {
-                statusLbl->setText("No compatible devices found.");
-            }
+            connect(process, &QProcess::errorOccurred, process,
+                    [process, timeoutTimer, safeStatus, restoreButtons,
+                     finishedFlag](QProcess::ProcessError error) {
+                        if (*finishedFlag) {
+                            return;
+                        }
+                        if (error == QProcess::FailedToStart) {
+                            *finishedFlag = true;
+                            timeoutTimer->stop();
+                            if (safeStatus) {
+                                safeStatus->setText(
+                                    "Error: HWI tool ('hwi') not found. Please install HWI and "
+                                    "ensure it is in your PATH.");
+                            }
+                            restoreButtons();
+                            process->deleteLater();
+                        }
+                    });
+
+            connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), process,
+                    [process, timeoutTimer, safeDialog, safeSelector, safeStatus, restoreButtons,
+                     finishedFlag](int exitCode, QProcess::ExitStatus exitStatus) {
+                        if (*finishedFlag) {
+                            return;
+                        }
+                        *finishedFlag = true;
+                        timeoutTimer->stop();
+                        const QString output =
+                            QString::fromUtf8(process->readAllStandardOutput()).trimmed();
+                        const QString errorOutput =
+                            QString::fromUtf8(process->readAllStandardError()).trimmed();
+                        process->deleteLater();
+
+                        if (!safeDialog || !safeSelector || !safeStatus) {
+                            return;
+                        }
+                        restoreButtons();
+
+                        if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+                            safeStatus->setText(errorOutput.isEmpty()
+                                                    ? "Error running HWI detection."
+                                                    : errorOutput);
+                            return;
+                        }
+
+                        if (output.isEmpty()) {
+                            safeStatus->setText(errorOutput.isEmpty() ? "No devices found."
+                                                                      : errorOutput);
+                            return;
+                        }
+
+                        QJsonParseError err;
+                        QJsonDocument doc = QJsonDocument::fromJson(output.toUtf8(), &err);
+                        if (err.error != QJsonParseError::NoError || !doc.isArray()) {
+                            safeStatus->setText("Error parsing HWI response.");
+                            return;
+                        }
+
+                        safeSelector->clear();
+                        for (const auto& val : doc.array()) {
+                            if (!val.isObject()) {
+                                continue;
+                            }
+                            QJsonObject obj = val.toObject();
+                            QString type = obj["type"].toString();
+                            QString model = obj["model"].toString();
+                            QString label = model.isEmpty() ? type : model;
+                            if (label.trimmed().isEmpty()) {
+                                label = "Hardware Wallet";
+                            }
+
+                            QVariantMap data;
+                            data["fingerprint"] = obj["fingerprint"].toString();
+                            safeSelector->addItem(label, data);
+                        }
+
+                        if (safeSelector->count() > 0) {
+                            safeStatus->setText(
+                                QString("Found %1 device(s).").arg(safeSelector->count()));
+                        } else {
+                            safeStatus->setText("No compatible devices found.");
+                        }
+                    });
+
+            timeoutTimer->start();
+            process->start("hwi", QStringList() << "enumerate");
         });
 
-        // Logic: Import Xpub
-        connect(importBtn, &QPushButton::clicked, [=]() {
+        // Logic: Import Xpub (async to keep UI responsive)
+        connect(importBtn, &QPushButton::clicked, [=, this]() {
+            if (!m_walletRepository || m_currentUserId <= 0) {
+                QMessageBox::warning(dialog, "Unavailable",
+                                     "Wallet repository is not available. Please sign in again.");
+                return;
+            }
             if (deviceSelector->count() == 0) {
                 statusLbl->setText("Please detect a device first.");
                 return;
             }
 
-            statusLbl->setText("Requesting public key from device...");
-            importBtn->setEnabled(false);
-            QApplication::processEvents();  // Update UI
+            const QString path = pathEdit->text().trimmed();
+            if (path.isEmpty()) {
+                statusLbl->setText("Please enter a derivation path.");
+                return;
+            }
 
             QVariantMap deviceData = deviceSelector->currentData().toMap();
             QString fingerprint = deviceData["fingerprint"].toString();
-            QString path = pathEdit->text().trimmed();
 
             QStringList args;
-            if (testnetCheck->isChecked())
+            if (testnetCheck->isChecked()) {
                 args << "--testnet";
-            if (!fingerprint.isEmpty())
+            }
+            if (!fingerprint.isEmpty()) {
                 args << "-f" << fingerprint;
+            }
             args << "getxpub" << path;
 
-            QProcess process;
-            process.start("hwi", args);
-            if (!process.waitForFinished(15000)) {
-                statusLbl->setText("Error: Device request timed out.");
-                importBtn->setEnabled(true);
-                return;
-            }
+            statusLbl->setText("Requesting public key from device...");
+            detectBtn->setEnabled(false);
+            importBtn->setEnabled(false);
 
-            QString output = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
-            QJsonDocument doc = QJsonDocument::fromJson(output.toUtf8());
-            QString xpub = output;  // Fallback to raw output
+            QProcess* process = new QProcess(dialog);
+            QTimer* timeoutTimer = new QTimer(process);
+            timeoutTimer->setSingleShot(true);
+            timeoutTimer->setInterval(15000);
 
-            if (doc.isObject() && doc.object().contains("xpub")) {
-                xpub = doc.object()["xpub"].toString();
-            }
+            QPointer<QDialog> safeDialog(dialog);
+            QPointer<QLabel> safeStatus(statusLbl);
+            QPointer<QPushButton> safeDetectBtn(detectBtn);
+            QPointer<QPushButton> safeImportBtn(importBtn);
+            auto finishedFlag = std::make_shared<bool>(false);
 
-            if (xpub.isEmpty() || xpub.contains("error", Qt::CaseInsensitive)) {
-                statusLbl->setText("Failed to retrieve xpub.");
-                importBtn->setEnabled(true);
-                return;
-            }
-
-            // Save to wallet
-            auto wallets = m_walletRepository->getWalletsByType(m_currentUserId, "bitcoin", true);
-            if (wallets.success && !wallets.data.empty()) {
-                auto updateRes = m_walletRepository->updateWallet(
-                    wallets.data.front().id, std::nullopt, path.toStdString(), xpub.toStdString());
-                if (updateRes.success) {
-                    m_hardwareStatusLabel->setText("Hardware wallet configured.");
-                    dialog->accept();
-                    QMessageBox::information(this, "Success",
-                                             "Hardware wallet imported successfully.");
-                } else {
-                    statusLbl->setText("Database error saving wallet.");
+            auto restoreButtons = [safeDetectBtn, safeImportBtn]() {
+                if (safeDetectBtn) {
+                    safeDetectBtn->setEnabled(true);
                 }
-            } else {
-                statusLbl->setText("No Bitcoin wallet found for user.");
-            }
-            importBtn->setEnabled(true);
+                if (safeImportBtn) {
+                    safeImportBtn->setEnabled(true);
+                }
+            };
+
+            connect(timeoutTimer, &QTimer::timeout, process,
+                    [process, safeStatus, restoreButtons, finishedFlag]() {
+                        if (*finishedFlag) {
+                            return;
+                        }
+                        *finishedFlag = true;
+                        process->kill();
+                        if (safeStatus) {
+                            safeStatus->setText("Error: Device request timed out.");
+                        }
+                        restoreButtons();
+                        process->deleteLater();
+                    });
+
+            connect(process, &QProcess::errorOccurred, process,
+                    [process, timeoutTimer, safeStatus, restoreButtons,
+                     finishedFlag](QProcess::ProcessError error) {
+                        if (*finishedFlag) {
+                            return;
+                        }
+                        if (error == QProcess::FailedToStart) {
+                            *finishedFlag = true;
+                            timeoutTimer->stop();
+                            if (safeStatus) {
+                                safeStatus->setText(
+                                    "Error: HWI tool ('hwi') not found. Please install HWI and "
+                                    "ensure it is in your PATH.");
+                            }
+                            restoreButtons();
+                            process->deleteLater();
+                        }
+                    });
+
+            connect(
+                process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), process,
+                [this, process, timeoutTimer, safeDialog, safeStatus, restoreButtons, finishedFlag,
+                 path](int exitCode, QProcess::ExitStatus exitStatus) {
+                    if (*finishedFlag) {
+                        return;
+                    }
+                    *finishedFlag = true;
+                    timeoutTimer->stop();
+                    const QString output =
+                        QString::fromUtf8(process->readAllStandardOutput()).trimmed();
+                    const QString errorOutput =
+                        QString::fromUtf8(process->readAllStandardError()).trimmed();
+                    process->deleteLater();
+
+                    if (!safeDialog || !safeStatus) {
+                        return;
+                    }
+                    restoreButtons();
+
+                    if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+                        safeStatus->setText(errorOutput.isEmpty() ? "Failed to retrieve xpub."
+                                                                  : errorOutput);
+                        return;
+                    }
+
+                    QJsonParseError parseError;
+                    QJsonDocument doc = QJsonDocument::fromJson(output.toUtf8(), &parseError);
+                    QString xpub = output;
+                    if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
+                        const QJsonObject obj = doc.object();
+                        if (obj.contains("error")) {
+                            safeStatus->setText(obj.value("error").toString(
+                                "Failed to retrieve xpub."));
+                            return;
+                        }
+                        if (obj.contains("xpub")) {
+                            xpub = obj.value("xpub").toString().trimmed();
+                        }
+                    }
+
+                    if (xpub.isEmpty() || xpub.contains("error", Qt::CaseInsensitive)) {
+                        safeStatus->setText(errorOutput.isEmpty() ? "Failed to retrieve xpub."
+                                                                  : errorOutput);
+                        return;
+                    }
+
+                    if (!m_walletRepository || m_currentUserId <= 0) {
+                        safeStatus->setText("Wallet repository is unavailable.");
+                        return;
+                    }
+
+                    // Save to wallet
+                    auto wallets =
+                        m_walletRepository->getWalletsByType(m_currentUserId, "bitcoin", true);
+                    if (wallets.success && !wallets.data.empty()) {
+                        auto updateRes = m_walletRepository->updateWallet(
+                            wallets.data.front().id, std::nullopt, path.toStdString(),
+                            xpub.toStdString());
+                        if (updateRes.success) {
+                            safeDialog->accept();
+                            loadAdvancedSettings();
+                            QMessageBox::information(this, "Success",
+                                                     "Hardware wallet imported successfully.");
+                        } else {
+                            safeStatus->setText("Database error saving wallet.");
+                        }
+                    } else {
+                        safeStatus->setText("No Bitcoin wallet found for user.");
+                    }
+                });
+
+            timeoutTimer->start();
+            process->start("hwi", args);
         });
 
         connect(cancelBtn, &QPushButton::clicked, dialog, &QDialog::reject);
@@ -1334,56 +1596,6 @@ void QtSettingsUI::updateStyles() {
         m_themeSelector->setStyleSheet(comboBoxStyle);
         m_themeSelector->setFont(m_themeManager->textFont());
     }
-    if (m_btcProviderSelector) {
-        m_btcProviderSelector->setStyleSheet(comboBoxStyle);
-        m_btcProviderSelector->setFont(m_themeManager->textFont());
-    }
-    if (m_hardwareWalletSelector) {
-        m_hardwareWalletSelector->setStyleSheet(comboBoxStyle);
-        m_hardwareWalletSelector->setFont(m_themeManager->textFont());
-    }
-
-    QString inputStyle = QString(R"(
-        QLineEdit {
-            background-color: %1;
-            color: %2;
-            border: 2px solid %3;
-            border-radius: 6px;
-            padding: 6px 10px;
-        }
-        QLineEdit:focus {
-            border-color: %4;
-        }
-    )")
-                             .arg(surfaceColor)
-                             .arg(textColor)
-                             .arg(secondaryColor)
-                             .arg(accentColor);
-
-    if (m_btcRpcUrlEdit)
-        m_btcRpcUrlEdit->setStyleSheet(inputStyle);
-    if (m_btcRpcUsernameEdit)
-        m_btcRpcUsernameEdit->setStyleSheet(inputStyle);
-    if (m_btcRpcPasswordEdit)
-        m_btcRpcPasswordEdit->setStyleSheet(inputStyle);
-    if (m_hardwareDerivationPathEdit)
-        m_hardwareDerivationPathEdit->setStyleSheet(inputStyle);
-    if (m_hardwareXpubDisplay)
-        m_hardwareXpubDisplay->setStyleSheet(inputStyle);
-
-    QString checkboxStyle =
-        QString(
-            "QCheckBox { color: %1; } QCheckBox::indicator { border: 1px solid %2; width: 14px; "
-            "height: 14px; } QCheckBox::indicator:checked { background-color: %3; }")
-            .arg(textColor)
-            .arg(secondaryColor)
-            .arg(accentColor);
-    if (m_btcAllowInsecureCheck)
-        m_btcAllowInsecureCheck->setStyleSheet(checkboxStyle);
-    if (m_btcEnableFallbackCheck)
-        m_btcEnableFallbackCheck->setStyleSheet(checkboxStyle);
-    if (m_hardwareUseTestnetCheck)
-        m_hardwareUseTestnetCheck->setStyleSheet(checkboxStyle);
 
     // Button styling for 2FA buttons
     QString buttonStyle = QString(R"(
@@ -1426,19 +1638,6 @@ void QtSettingsUI::updateStyles() {
     QPushButton* hardwareBtn = findChild<QPushButton*>("configureHardwareButton");
     if (hardwareBtn) {
         hardwareBtn->setStyleSheet(m_themeManager->getOutlinedButtonStyleSheet());
-    }
-
-    if (m_btcTestConnectionButton) {
-        m_btcTestConnectionButton->setStyleSheet(buttonStyle);
-    }
-    if (m_btcSaveSettingsButton) {
-        m_btcSaveSettingsButton->setStyleSheet(buttonStyle);
-    }
-    if (m_hardwareDetectButton) {
-        m_hardwareDetectButton->setStyleSheet(buttonStyle);
-    }
-    if (m_hardwareImportXpubButton) {
-        m_hardwareImportXpubButton->setStyleSheet(buttonStyle);
     }
 
     // Force visual refresh
@@ -1512,346 +1711,83 @@ void QtSettingsUI::refresh2FAStatus() {
 }
 
 void QtSettingsUI::loadAdvancedSettings() {
-    if (!m_btcProviderSelector || !m_btcRpcUrlEdit || !m_btcRpcUsernameEdit ||
-        !m_btcRpcPasswordEdit || !m_btcAllowInsecureCheck || !m_btcEnableFallbackCheck ||
-        !m_hardwareXpubDisplay || !m_btcProviderStatusLabel || !m_hardwareStatusLabel) {
+    if (!m_btcProviderStatusLabel && !m_hardwareStatusLabel) {
         return;
     }
 
     if (!m_settingsRepository || m_currentUserId <= 0) {
-        m_btcProviderSelector->setCurrentIndex(0);
-        m_btcRpcUrlEdit->clear();
-        m_btcRpcUsernameEdit->clear();
-        m_btcRpcPasswordEdit->clear();
-        m_btcAllowInsecureCheck->setChecked(true);
-        m_btcEnableFallbackCheck->setChecked(true);
-        m_btcProviderStatusLabel->setText("Sign in to save provider settings.");
-        m_hardwareXpubDisplay->clear();
-        m_hardwareStatusLabel->setText("Sign in to manage hardware wallets.");
+        if (m_btcProviderStatusLabel) {
+            m_btcProviderStatusLabel->setText("Sign in to configure provider settings.");
+        }
+        if (m_hardwareStatusLabel) {
+            m_hardwareStatusLabel->setText("Sign in to manage hardware wallets.");
+        }
         return;
     }
 
-    std::vector<std::string> keys = {kSettingsProviderTypeKey,     kSettingsRpcUrlKey,
-                                     kSettingsRpcUsernameKey,      kSettingsRpcPasswordKey,
-                                     kSettingsRpcAllowInsecureKey, kSettingsProviderFallbackKey};
-    auto settingsResult = m_settingsRepository->getUserSettings(m_currentUserId, keys);
-    std::map<std::string, std::string> settings;
-    if (settingsResult.success) {
-        settings = settingsResult.data;
-    }
+    if (m_btcProviderStatusLabel) {
+        std::vector<std::string> keys = {kSettingsProviderTypeKey, kSettingsRpcUrlKey,
+                                         kSettingsProviderFallbackKey};
+        auto settingsResult = m_settingsRepository->getUserSettings(m_currentUserId, keys);
+        if (!settingsResult.success) {
+            m_btcProviderStatusLabel->setText("Unable to load provider settings.");
+        } else {
+            const auto& settings = settingsResult.data;
+            auto providerIt = settings.find(kSettingsProviderTypeKey);
+            const QString provider = providerIt != settings.end()
+                                         ? QString::fromStdString(providerIt->second).trimmed()
+                                         : QStringLiteral("blockcypher");
 
-    QString provider = "blockcypher";
-    auto providerIt = settings.find(kSettingsProviderTypeKey);
-    if (providerIt != settings.end()) {
-        provider = QString::fromStdString(providerIt->second);
-    }
+            if (provider == "rpc") {
+                auto urlIt = settings.find(kSettingsRpcUrlKey);
+                const QString rpcUrl = urlIt != settings.end()
+                                           ? QString::fromStdString(urlIt->second).trimmed()
+                                           : QString();
+                auto fallbackIt = settings.find(kSettingsProviderFallbackKey);
+                const bool fallbackEnabled = fallbackIt == settings.end() ||
+                                             fallbackIt->second == "true" ||
+                                             fallbackIt->second == "1";
 
-    int providerIndex = m_btcProviderSelector->findData(provider);
-    if (providerIndex >= 0) {
-        m_btcProviderSelector->setCurrentIndex(providerIndex);
-    }
-
-    auto urlIt = settings.find(kSettingsRpcUrlKey);
-    m_btcRpcUrlEdit->setText(urlIt != settings.end() ? QString::fromStdString(urlIt->second)
-                                                     : QString());
-
-    auto userIt = settings.find(kSettingsRpcUsernameKey);
-    m_btcRpcUsernameEdit->setText(userIt != settings.end() ? QString::fromStdString(userIt->second)
-                                                           : QString());
-
-    auto passIt = settings.find(kSettingsRpcPasswordKey);
-    m_btcRpcPasswordEdit->setText(passIt != settings.end() ? QString::fromStdString(passIt->second)
-                                                           : QString());
-
-    auto allowIt = settings.find(kSettingsRpcAllowInsecureKey);
-    bool allowInsecure =
-        allowIt == settings.end() || allowIt->second == "true" || allowIt->second == "1";
-    m_btcAllowInsecureCheck->setChecked(allowInsecure);
-
-    auto fallbackIt = settings.find(kSettingsProviderFallbackKey);
-    bool allowFallback =
-        fallbackIt == settings.end() || fallbackIt->second == "true" || fallbackIt->second == "1";
-    m_btcEnableFallbackCheck->setChecked(allowFallback);
-
-    m_btcProviderStatusLabel->setText("Provider settings loaded for this device.");
-
-    if (m_walletRepository) {
-        auto walletResult = m_walletRepository->getWalletsByType(m_currentUserId, "bitcoin", true);
-        if (walletResult.success && !walletResult.data.empty()) {
-            const auto& wallet = walletResult.data.front();
-            if (wallet.extendedPublicKey.has_value()) {
-                m_hardwareXpubDisplay->setText(QString::fromStdString(*wallet.extendedPublicKey));
-                m_hardwareStatusLabel->setText("Hardware wallet xpub imported.");
+                if (rpcUrl.isEmpty()) {
+                    m_btcProviderStatusLabel->setText(
+                        "Bitcoin Core RPC selected (URL not configured).");
+                } else {
+                    m_btcProviderStatusLabel->setText(
+                        fallbackEnabled
+                            ? QString("Bitcoin Core RPC: %1 (fallback to BlockCypher enabled)")
+                                  .arg(rpcUrl)
+                            : QString("Bitcoin Core RPC: %1").arg(rpcUrl));
+                }
             } else {
-                m_hardwareXpubDisplay->clear();
-                m_hardwareStatusLabel->setText("No hardware wallet xpub stored.");
+                m_btcProviderStatusLabel->setText("BlockCypher (default)");
             }
         }
     }
-}
 
-void QtSettingsUI::updateHardwareWalletStatus(const QString& message, bool success) {
     if (m_hardwareStatusLabel) {
-        QString prefix = success ? "✓ " : "";
-        m_hardwareStatusLabel->setText(prefix + message);
-    }
-}
-
-void QtSettingsUI::onSaveAdvancedSettings() {
-    if (!m_settingsRepository || m_currentUserId <= 0) {
-        QMessageBox::warning(this, "Not Signed In", "Please sign in to save settings.");
-        return;
-    }
-
-    QString providerType = m_btcProviderSelector->currentData().toString().trimmed();
-    QString rpcUrl = m_btcRpcUrlEdit->text().trimmed();
-    QString rpcUsername = m_btcRpcUsernameEdit->text().trimmed();
-    QString rpcPassword = m_btcRpcPasswordEdit->text();
-    bool allowInsecure = m_btcAllowInsecureCheck->isChecked();
-    bool allowFallback = m_btcEnableFallbackCheck->isChecked();
-
-    if (providerType == "rpc") {
-        if (rpcUrl.isEmpty()) {
-            QMessageBox::warning(this, "Missing RPC URL",
-                                 "Please enter the RPC URL for your node.");
-            return;
-        }
-
-        if (rpcUrl.startsWith("http://") && !allowInsecure) {
-            QMessageBox::warning(
-                this, "Insecure RPC URL",
-                "This RPC URL uses HTTP. Enable 'Allow HTTP for local node' or use "
-                "HTTPS.");
-            return;
+        if (!m_walletRepository) {
+            m_hardwareStatusLabel->setText("Hardware wallet status unavailable.");
+        } else {
+            auto walletResult = m_walletRepository->getWalletsByType(m_currentUserId, "bitcoin",
+                                                                     true);
+            if (!walletResult.success) {
+                m_hardwareStatusLabel->setText("Unable to load hardware wallet status.");
+            } else if (walletResult.data.empty()) {
+                m_hardwareStatusLabel->setText("No Bitcoin wallet found.");
+            } else {
+                const auto& wallet = walletResult.data.front();
+                if (wallet.extendedPublicKey.has_value() && !wallet.extendedPublicKey->empty()) {
+                    const QString xpub = QString::fromStdString(*wallet.extendedPublicKey);
+                    const QString preview =
+                        xpub.size() > 16 ? QString("%1…%2").arg(xpub.left(8), xpub.right(6)) : xpub;
+                    m_hardwareStatusLabel->setText(
+                        QString("Hardware wallet xpub imported (%1).").arg(preview));
+                } else {
+                    m_hardwareStatusLabel->setText("No hardware wallet xpub stored.");
+                }
+            }
         }
     }
-
-    auto saveResult = m_settingsRepository->setUserSetting(
-        m_currentUserId, kSettingsProviderTypeKey, providerType.toStdString());
-    if (!saveResult.success) {
-        QMessageBox::warning(this, "Save Failed", "Failed to save provider type.");
-        return;
-    }
-
-    m_settingsRepository->setUserSetting(m_currentUserId, kSettingsRpcUrlKey, rpcUrl.toStdString());
-    m_settingsRepository->setUserSetting(m_currentUserId, kSettingsRpcUsernameKey,
-                                         rpcUsername.toStdString());
-    m_settingsRepository->setUserSetting(m_currentUserId, kSettingsRpcPasswordKey,
-                                         rpcPassword.toStdString());
-    m_settingsRepository->setUserSetting(m_currentUserId, kSettingsRpcAllowInsecureKey,
-                                         allowInsecure ? "true" : "false");
-    m_settingsRepository->setUserSetting(m_currentUserId, kSettingsProviderFallbackKey,
-                                         allowFallback ? "true" : "false");
-
-    m_btcProviderStatusLabel->setText("Provider settings saved on this device.");
-
-    emit bitcoinProviderSettingsChanged(providerType, rpcUrl, rpcUsername, rpcPassword,
-                                        allowInsecure, allowFallback);
-}
-
-void QtSettingsUI::onTestRpcConnection() {
-    QString rpcUrl = m_btcRpcUrlEdit->text().trimmed();
-    if (rpcUrl.isEmpty()) {
-        QMessageBox::warning(this, "Missing RPC URL", "Please enter the RPC URL to test.");
-        return;
-    }
-
-    if (rpcUrl.startsWith("http://") && !m_btcAllowInsecureCheck->isChecked()) {
-        QMessageBox::warning(this, "Insecure RPC URL", "Enable HTTP for local node or use HTTPS.");
-        return;
-    }
-
-    QNetworkRequest rpcNetworkRequest{QUrl(rpcUrl)};
-    rpcNetworkRequest.setRawHeader("Content-Type", "application/json");
-
-    QString username = m_btcRpcUsernameEdit->text().trimmed();
-    QString password = m_btcRpcPasswordEdit->text();
-    if (!username.isEmpty()) {
-        QByteArray credentials = QString("%1:%2").arg(username, password).toUtf8().toBase64();
-        rpcNetworkRequest.setRawHeader("Authorization", "Basic " + credentials);
-    }
-
-    QJsonObject payload;
-    payload.insert("jsonrpc", "1.0");
-    payload.insert("id", "criptogualet");
-    payload.insert("method", "getblockchaininfo");
-    payload.insert("params", QJsonArray());
-
-    QNetworkAccessManager manager;
-    QEventLoop loop;
-    QTimer timeoutTimer;
-    timeoutTimer.setSingleShot(true);
-    timeoutTimer.setInterval(10000);
-
-    QNetworkReply* reply = manager.post(rpcNetworkRequest, QJsonDocument(payload).toJson());
-    connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    connect(&timeoutTimer, &QTimer::timeout, &loop, &QEventLoop::quit);
-    timeoutTimer.start();
-    loop.exec();
-
-    if (!timeoutTimer.isActive()) {
-        reply->abort();
-        reply->deleteLater();
-        QMessageBox::warning(this, "RPC Timeout", "RPC request timed out after 10 seconds.");
-        return;
-    }
-
-    if (reply->error() != QNetworkReply::NoError) {
-        QString errorMessage = reply->errorString();
-        reply->deleteLater();
-        QMessageBox::warning(this, "RPC Error", "RPC request failed: " + errorMessage);
-        return;
-    }
-
-    QByteArray responseData = reply->readAll();
-    reply->deleteLater();
-
-    QJsonDocument responseDoc = QJsonDocument::fromJson(responseData);
-    if (!responseDoc.isObject() || !responseDoc.object().contains("result")) {
-        QMessageBox::warning(this, "RPC Error", "RPC response missing expected data.");
-        return;
-    }
-
-    QMessageBox::information(this, "RPC Connected", "Successfully connected to your RPC node.");
-    if (m_btcProviderStatusLabel) {
-        m_btcProviderStatusLabel->setText("RPC connection successful.");
-    }
-}
-
-void QtSettingsUI::onDetectHardwareWallets() {
-    QProcess process;
-    process.start("hwi", QStringList() << "enumerate");
-    if (!process.waitForFinished(10000)) {
-        updateHardwareWalletStatus("Hardware wallet detection timed out.", false);
-        return;
-    }
-
-    QString output = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
-    QString errorOutput = QString::fromUtf8(process.readAllStandardError()).trimmed();
-
-    if (output.isEmpty()) {
-        updateHardwareWalletStatus(
-            errorOutput.isEmpty() ? "No hardware wallets detected." : errorOutput, false);
-        return;
-    }
-
-    QJsonParseError parseError;
-    QJsonDocument doc = QJsonDocument::fromJson(output.toUtf8(), &parseError);
-    if (parseError.error != QJsonParseError::NoError || !doc.isArray()) {
-        updateHardwareWalletStatus("Unable to parse hardware wallet list.", false);
-        return;
-    }
-
-    m_hardwareWalletSelector->clear();
-    for (const auto& deviceValue : doc.array()) {
-        if (!deviceValue.isObject()) {
-            continue;
-        }
-        QJsonObject deviceObj = deviceValue.toObject();
-        QString type = deviceObj.value("type").toString();
-        QString model = deviceObj.value("model").toString();
-        QString fingerprint = deviceObj.value("fingerprint").toString();
-        QString path = deviceObj.value("path").toString();
-
-        QString label = model.isEmpty() ? type : model + " (" + type + ")";
-        if (label.trimmed().isEmpty()) {
-            label = "Hardware Wallet";
-        }
-
-        QVariantMap data;
-        data.insert("type", type);
-        data.insert("model", model);
-        data.insert("fingerprint", fingerprint);
-        data.insert("path", path);
-
-        m_hardwareWalletSelector->addItem(label, data);
-    }
-
-    if (m_hardwareWalletSelector->count() == 0) {
-        updateHardwareWalletStatus("No compatible hardware wallets found.", false);
-        return;
-    }
-
-    updateHardwareWalletStatus("Hardware wallet detected. Select to import xpub.", true);
-}
-
-void QtSettingsUI::onImportHardwareXpub() {
-    if (!m_walletRepository || m_currentUserId <= 0) {
-        QMessageBox::warning(this, "Not Signed In",
-                             "Please sign in to import a hardware wallet xpub.");
-        return;
-    }
-
-    QVariant deviceData = m_hardwareWalletSelector->currentData();
-    if (!deviceData.isValid()) {
-        QMessageBox::warning(this, "No Device", "Please detect and select a hardware wallet.");
-        return;
-    }
-
-    QVariantMap device = deviceData.toMap();
-    QString fingerprint = device.value("fingerprint").toString();
-    QString derivationPath = m_hardwareDerivationPathEdit->text().trimmed();
-    if (derivationPath.isEmpty()) {
-        QMessageBox::warning(this, "Missing Path", "Please enter a derivation path.");
-        return;
-    }
-
-    QStringList args;
-    if (m_hardwareUseTestnetCheck->isChecked()) {
-        args << "--testnet";
-    }
-    if (!fingerprint.isEmpty()) {
-        args << "-f" << fingerprint;
-    }
-    args << "getxpub" << derivationPath;
-
-    QProcess process;
-    process.start("hwi", args);
-    if (!process.waitForFinished(15000)) {
-        updateHardwareWalletStatus("Hardware wallet request timed out.", false);
-        return;
-    }
-
-    QString output = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
-    QString errorOutput = QString::fromUtf8(process.readAllStandardError()).trimmed();
-
-    if (output.isEmpty()) {
-        updateHardwareWalletStatus(errorOutput.isEmpty() ? "Failed to retrieve xpub." : errorOutput,
-                                   false);
-        return;
-    }
-
-    QString xpub = output;
-    QJsonParseError parseError;
-    QJsonDocument doc = QJsonDocument::fromJson(output.toUtf8(), &parseError);
-    if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
-        QJsonObject obj = doc.object();
-        if (obj.contains("xpub")) {
-            xpub = obj.value("xpub").toString();
-        }
-    }
-
-    if (xpub.isEmpty()) {
-        updateHardwareWalletStatus("Hardware wallet returned an empty xpub.", false);
-        return;
-    }
-
-    auto walletResult = m_walletRepository->getWalletsByType(m_currentUserId, "bitcoin", true);
-    if (!walletResult.success || walletResult.data.empty()) {
-        QMessageBox::warning(this, "Wallet Missing", "No Bitcoin wallet found to store the xpub.");
-        return;
-    }
-
-    const auto& wallet = walletResult.data.front();
-    auto updateResult = m_walletRepository->updateWallet(
-        wallet.id, std::nullopt, derivationPath.toStdString(), xpub.toStdString());
-    if (!updateResult.success) {
-        QMessageBox::warning(this, "Update Failed", "Failed to store hardware wallet xpub.");
-        return;
-    }
-
-    m_hardwareXpubDisplay->setText(xpub);
-    updateHardwareWalletStatus("Hardware wallet xpub imported successfully.", true);
 }
 
 void QtSettingsUI::onEnable2FAClicked() {
