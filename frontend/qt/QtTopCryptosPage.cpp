@@ -1,5 +1,7 @@
 #include "QtTopCryptosPage.h"
 #include "QtThemeManager.h"
+#include <QTimer>
+#include <QtConcurrent/QtConcurrent>
 #include <QButtonGroup>
 #include <QDebug>
 #include <QDir>
@@ -20,9 +22,7 @@
 #include <QScrollBar>
 #include <QSpacerItem>
 #include <QStandardPaths>
-#include <QTimer>
 #include <QUrl>
-#include <QtConcurrent/QtConcurrent>
 #include <algorithm>
 
 namespace {
@@ -78,9 +78,9 @@ QPixmap makeSymbolAvatar(const QString& symbol, int size = kIconRenderSize) {
 
     QFont font = painter.font();
     font.setBold(true);
-    const int pixelSize = text.size() >= 3 ? qRound(size * 0.30)
-                                           : text.size() == 2 ? qRound(size * 0.38)
-                                                              : qRound(size * 0.46);
+    const int pixelSize = text.size() >= 3   ? qRound(size * 0.30)
+                          : text.size() == 2 ? qRound(size * 0.38)
+                                             : qRound(size * 0.46);
     font.setPixelSize(pixelSize);
     painter.setFont(font);
     painter.setPen(Qt::white);
@@ -105,8 +105,7 @@ QPixmap roundIconPixmap(const QPixmap& source, int size = kIconRenderSize) {
     clip.addEllipse(QRectF(0, 0, size, size));
     painter.setClipPath(clip);
 
-    const QPixmap scaled =
-        source.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const QPixmap scaled = source.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     painter.drawPixmap((size - scaled.width()) / 2, (size - scaled.height()) / 2, scaled);
 
     return rounded;
@@ -396,8 +395,8 @@ QStringList QtCryptoCard::iconUrlCandidates(const QString& symbol, const QString
     //    IDs, so they keep working when CoinGecko rotates asset filenames.
     const QString lowerSymbol = symbol.trimmed().toLower();
     if (!lowerSymbol.isEmpty()) {
-        addCandidate(QStringLiteral("https://assets.coincap.io/assets/icons/%1@2x.png")
-                         .arg(lowerSymbol));
+        addCandidate(
+            QStringLiteral("https://assets.coincap.io/assets/icons/%1@2x.png").arg(lowerSymbol));
         addCandidate(
             QStringLiteral(
                 "https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@0.18.1/128/color/%1.png")
@@ -431,8 +430,7 @@ void QtCryptoCard::startIconDownload(const QString& url) {
     request.setHeader(QNetworkRequest::UserAgentHeader, "CriptoGualet/1.0");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
-                         QNetworkRequest::PreferCache);
+    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferCache);
     // Never let a stalled request block the icon forever.
     request.setTransferTimeout(kIconRequestTimeoutMs);
 
@@ -894,14 +892,12 @@ void QtTopCryptosPage::createSortButtons() {
     sortLayout->setVerticalSpacing(8);
     containerLayout->addLayout(sortLayout);
 
-    const QStringList labels = {
-        QStringLiteral("Largest MCap"), QStringLiteral("Smallest MCap"),
-        QStringLiteral("Gainers"), QStringLiteral("Losers")};
-    const QStringList tooltips = {
-        QStringLiteral("Market Cap: Largest"),
-        QStringLiteral("Market Cap: Smallest"),
-        QStringLiteral("24h Change: Highest Gainers"),
-        QStringLiteral("24h Change: Biggest Losers")};
+    const QStringList labels = {QStringLiteral("Largest MCap"), QStringLiteral("Smallest MCap"),
+                                QStringLiteral("Gainers"), QStringLiteral("Losers")};
+    const QStringList tooltips = {QStringLiteral("Market Cap: Largest"),
+                                  QStringLiteral("Market Cap: Smallest"),
+                                  QStringLiteral("24h Change: Highest Gainers"),
+                                  QStringLiteral("24h Change: Biggest Losers")};
 
     m_sortButtonGroup = new QButtonGroup(m_sortButtonsContainer);
     m_sortButtonGroup->setExclusive(true);
@@ -929,8 +925,7 @@ void QtTopCryptosPage::createSortButtons() {
         m_sortButtons.first()->setChecked(true);
     }
 
-    connect(m_sortButtonGroup, &QButtonGroup::idClicked, this,
-            &QtTopCryptosPage::onSortChanged);
+    connect(m_sortButtonGroup, &QButtonGroup::idClicked, this, &QtTopCryptosPage::onSortChanged);
 }
 
 void QtTopCryptosPage::setSortButtonsEnabled(bool enabled) {
@@ -1381,42 +1376,41 @@ void QtTopCryptosPage::applyTheme() {
     m_clearSearchButton->setStyleSheet(clearButtonStyle);
 
     // Sort button styling
-    const QString sortButtonStyle =
-        QString(
-            "QLabel#sortLabel {"
-            "  color: %7;"
-            "  font-size: 11px;"
-            "  font-weight: 600;"
-            "  padding: 0;"
-            "}"
-            "QPushButton {"
-            "  background-color: %1;"
-            "  border: 2px solid rgba(%2, %3, %4, 0.3);"
-            "  border-radius: 8px;"
-            "  color: %5;"
-            "  font-size: 12px;"
-            "  font-weight: 600;"
-            "  padding: 6px 10px;"
-            "}"
-            "QPushButton:hover {"
-            "  border: 2px solid rgba(%2, %3, %4, 0.5);"
-            "}"
-            "QPushButton:checked {"
-            "  background-color: rgba(%2, %3, %4, 0.18);"
-            "  border: 2px solid %6;"
-            "  color: %6;"
-            "}"
-            "QPushButton:disabled {"
-            "  color: %7;"
-            "  border: 2px solid rgba(%2, %3, %4, 0.12);"
-            "}")
-            .arg(surfaceColor)
-            .arg(m_themeManager->accentColor().red())
-            .arg(m_themeManager->accentColor().green())
-            .arg(m_themeManager->accentColor().blue())
-            .arg(txtColor)
-            .arg(accentColor)
-            .arg(m_themeManager->dimmedTextColor().name());
+    const QString sortButtonStyle = QString(
+                                        "QLabel#sortLabel {"
+                                        "  color: %7;"
+                                        "  font-size: 11px;"
+                                        "  font-weight: 600;"
+                                        "  padding: 0;"
+                                        "}"
+                                        "QPushButton {"
+                                        "  background-color: %1;"
+                                        "  border: 2px solid rgba(%2, %3, %4, 0.3);"
+                                        "  border-radius: 8px;"
+                                        "  color: %5;"
+                                        "  font-size: 12px;"
+                                        "  font-weight: 600;"
+                                        "  padding: 6px 10px;"
+                                        "}"
+                                        "QPushButton:hover {"
+                                        "  border: 2px solid rgba(%2, %3, %4, 0.5);"
+                                        "}"
+                                        "QPushButton:checked {"
+                                        "  background-color: rgba(%2, %3, %4, 0.18);"
+                                        "  border: 2px solid %6;"
+                                        "  color: %6;"
+                                        "}"
+                                        "QPushButton:disabled {"
+                                        "  color: %7;"
+                                        "  border: 2px solid rgba(%2, %3, %4, 0.12);"
+                                        "}")
+                                        .arg(surfaceColor)
+                                        .arg(m_themeManager->accentColor().red())
+                                        .arg(m_themeManager->accentColor().green())
+                                        .arg(m_themeManager->accentColor().blue())
+                                        .arg(txtColor)
+                                        .arg(accentColor)
+                                        .arg(m_themeManager->dimmedTextColor().name());
     m_sortButtonsContainer->setStyleSheet(sortButtonStyle);
 
     // Title styling
@@ -1541,8 +1535,8 @@ void QtTopCryptosPage::updateScrollAreaWidth() {
         // Apply a 55% maximum width for large and ultra-wide screens
         // to keep content centered and readable in the user's focus area.
         if (windowWidth > 1200) {
-            int targetWidth = qBound(qMin(660, windowWidth), static_cast<int>(windowWidth * 0.55),
-                                     windowWidth);
+            int targetWidth =
+                qBound(qMin(660, windowWidth), static_cast<int>(windowWidth * 0.55), windowWidth);
             m_scrollArea->setMaximumWidth(targetWidth);
 
             // Enable spacers for centering without locking minimumWidth

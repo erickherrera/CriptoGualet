@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../../backend/blockchain/include/PriceService.h"
+#include <QTimer>
 #include <QDateTime>
 #include <QFrame>
 #include <QFutureWatcher>
@@ -16,7 +17,6 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QStringList>
-#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <memory>

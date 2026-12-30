@@ -320,8 +320,8 @@ void QtExpandableWalletCard::applyIconPixmap(const QPixmap& pixmap) {
     QImage sourceImage = pixmap.toImage();
 
     // Scale using high-quality bilinear/bicubic interpolation
-    QImage scaledImage = sourceImage.scaled(targetSize, targetSize, Qt::KeepAspectRatio,
-                                            Qt::SmoothTransformation);
+    QImage scaledImage =
+        sourceImage.scaled(targetSize, targetSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 
     // Convert back to pixmap and set device pixel ratio
     QPixmap scaledPixmap = QPixmap::fromImage(scaledImage);

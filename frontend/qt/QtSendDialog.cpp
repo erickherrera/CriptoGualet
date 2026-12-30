@@ -87,8 +87,7 @@ void QtSendDialog::setupUI() {
     const bool isLitecoin = (m_chainType == ChainType::LITECOIN);
     const bool isLink = (m_chainType == ChainType::LINK);
     const bool isBitcoinLike = isBitcoin || isLitecoin;
-    const QString coinSymbol =
-        isBitcoin ? "BTC" : (isLitecoin ? "LTC" : (isLink ? "LINK" : "ETH"));
+    const QString coinSymbol = isBitcoin ? "BTC" : (isLitecoin ? "LTC" : (isLink ? "LINK" : "ETH"));
 
     // === Recipient Section ===
     QGroupBox* recipientGroup = new QGroupBox("Recipient");
@@ -131,8 +130,7 @@ void QtSendDialog::setupUI() {
     // LINK also uses 8 UI decimals even though the token has 18 on-chain
     // decimals. The raw amount is expanded exactly when the transaction is built.
     m_amountInput->setDecimals(amountUsesEightDecimals ? 8 : 18);
-    m_amountInput->setMinimum(amountUsesEightDecimals ? 0.00000001
-                                                      : 0.000000000000000001);
+    m_amountInput->setMinimum(amountUsesEightDecimals ? 0.00000001 : 0.000000000000000001);
     double maximumAmount = m_currentBalance;
     if (isLink) {
         // Round the maximum down to the displayed precision so MAX never
@@ -733,9 +731,8 @@ bool QtSendDialog::validateInputs() {
             }
         } else if (m_chainType == ChainType::LINK) {
             if (amount > m_currentBalance) {
-                m_amountError->setText(
-                    QString("Insufficient LINK balance. Available: %1 LINK")
-                        .arg(formatCrypto(m_currentBalance)));
+                m_amountError->setText(QString("Insufficient LINK balance. Available: %1 LINK")
+                                           .arg(formatCrypto(m_currentBalance)));
                 m_amountError->show();
                 valid = false;
             }

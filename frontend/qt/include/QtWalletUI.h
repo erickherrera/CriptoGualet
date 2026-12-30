@@ -217,11 +217,11 @@ class QtWalletUI : public QWidget {
                                                    std::uint64_t generation);
 
     static SendOperationResult sendRealTokenTransaction(
-        const QString& recipientAddress, const QString& contractAddress,
-        const QString& amountRaw, const QString& gasPriceGwei, uint64_t gasLimit,
-        const QString& password, const QString& fromAddress, int userId,
-        Repository::WalletRepository* walletRepository, WalletAPI::EthereumWallet* wallet,
-        const QString& tokenSymbol, const QString& displayAmount, std::uint64_t generation);
+        const QString& recipientAddress, const QString& contractAddress, const QString& amountRaw,
+        const QString& gasPriceGwei, uint64_t gasLimit, const QString& password,
+        const QString& fromAddress, int userId, Repository::WalletRepository* walletRepository,
+        WalletAPI::EthereumWallet* wallet, const QString& tokenSymbol, const QString& displayAmount,
+        std::uint64_t generation);
 
     // Private helper for deriving private key
     static std::vector<uint8_t> derivePrivateKeyForAddress(

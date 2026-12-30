@@ -116,9 +116,8 @@ QSize configureHalfScreenDialogCard(QDialog* dialog, QFrame* card, const QString
         dialog->resize(owner->size());
     }
 
-    const QSize displaySize = activeScreen
-                                  ? activeScreen->availableGeometry().size()
-                                  : (owner ? owner->size() : QSize(1280, 720));
+    const QSize displaySize = activeScreen ? activeScreen->availableGeometry().size()
+                                           : (owner ? owner->size() : QSize(1280, 720));
     const QSize cardSize(qMax(1, qRound(displaySize.width() * 0.5)),
                          qMax(1, qRound(displaySize.height() * 0.5)));
 
@@ -742,8 +741,7 @@ void QtSettingsUI::setupUI() {
         // Connect Buttons
         connect(cancelBtn, &QPushButton::clicked, dialog, &QDialog::reject);
 
-        auto validateAndBuildConfig =
-            [=](BitcoinProviders::ProviderConfig& config) -> bool {
+        auto validateAndBuildConfig = [=](BitcoinProviders::ProviderConfig& config) -> bool {
             const QString typeStr = providerSelector->currentData().toString().trimmed();
             // Match the application's default Bitcoin network.
             config.network = "btc/test3";
@@ -866,13 +864,12 @@ void QtSettingsUI::setupUI() {
 
             bool allSaved = saveSetting(kSettingsProviderTypeKey, type.toStdString());
             if (allSaved && type == "rpc") {
-                allSaved = saveSetting(kSettingsRpcUrlKey, rpcUrl.toStdString()) &&
-                           saveSetting(kSettingsRpcUsernameKey, rpcUsername.toStdString()) &&
-                           saveSetting(kSettingsRpcPasswordKey, rpcPassword.toStdString()) &&
-                           saveSetting(kSettingsRpcAllowInsecureKey,
-                                       allowInsecure ? "true" : "false") &&
-                           saveSetting(kSettingsProviderFallbackKey,
-                                       enableFallback ? "true" : "false");
+                allSaved =
+                    saveSetting(kSettingsRpcUrlKey, rpcUrl.toStdString()) &&
+                    saveSetting(kSettingsRpcUsernameKey, rpcUsername.toStdString()) &&
+                    saveSetting(kSettingsRpcPasswordKey, rpcPassword.toStdString()) &&
+                    saveSetting(kSettingsRpcAllowInsecureKey, allowInsecure ? "true" : "false") &&
+                    saveSetting(kSettingsProviderFallbackKey, enableFallback ? "true" : "false");
             }
 
             if (!allSaved) {
@@ -1252,77 +1249,76 @@ void QtSettingsUI::setupUI() {
                         }
                     });
 
-            connect(
-                process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), process,
-                [this, process, timeoutTimer, safeDialog, safeStatus, restoreButtons, finishedFlag,
-                 path](int exitCode, QProcess::ExitStatus exitStatus) {
-                    if (*finishedFlag) {
-                        return;
-                    }
-                    *finishedFlag = true;
-                    timeoutTimer->stop();
-                    const QString output =
-                        QString::fromUtf8(process->readAllStandardOutput()).trimmed();
-                    const QString errorOutput =
-                        QString::fromUtf8(process->readAllStandardError()).trimmed();
-                    process->deleteLater();
-
-                    if (!safeDialog || !safeStatus) {
-                        return;
-                    }
-                    restoreButtons();
-
-                    if (exitStatus != QProcess::NormalExit || exitCode != 0) {
-                        safeStatus->setText(errorOutput.isEmpty() ? "Failed to retrieve xpub."
-                                                                  : errorOutput);
-                        return;
-                    }
-
-                    QJsonParseError parseError;
-                    QJsonDocument doc = QJsonDocument::fromJson(output.toUtf8(), &parseError);
-                    QString xpub = output;
-                    if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
-                        const QJsonObject obj = doc.object();
-                        if (obj.contains("error")) {
-                            safeStatus->setText(obj.value("error").toString(
-                                "Failed to retrieve xpub."));
+            connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), process,
+                    [this, process, timeoutTimer, safeDialog, safeStatus, restoreButtons,
+                     finishedFlag, path](int exitCode, QProcess::ExitStatus exitStatus) {
+                        if (*finishedFlag) {
                             return;
                         }
-                        if (obj.contains("xpub")) {
-                            xpub = obj.value("xpub").toString().trimmed();
+                        *finishedFlag = true;
+                        timeoutTimer->stop();
+                        const QString output =
+                            QString::fromUtf8(process->readAllStandardOutput()).trimmed();
+                        const QString errorOutput =
+                            QString::fromUtf8(process->readAllStandardError()).trimmed();
+                        process->deleteLater();
+
+                        if (!safeDialog || !safeStatus) {
+                            return;
                         }
-                    }
+                        restoreButtons();
 
-                    if (xpub.isEmpty() || xpub.contains("error", Qt::CaseInsensitive)) {
-                        safeStatus->setText(errorOutput.isEmpty() ? "Failed to retrieve xpub."
-                                                                  : errorOutput);
-                        return;
-                    }
+                        if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+                            safeStatus->setText(errorOutput.isEmpty() ? "Failed to retrieve xpub."
+                                                                      : errorOutput);
+                            return;
+                        }
 
-                    if (!m_walletRepository || m_currentUserId <= 0) {
-                        safeStatus->setText("Wallet repository is unavailable.");
-                        return;
-                    }
+                        QJsonParseError parseError;
+                        QJsonDocument doc = QJsonDocument::fromJson(output.toUtf8(), &parseError);
+                        QString xpub = output;
+                        if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
+                            const QJsonObject obj = doc.object();
+                            if (obj.contains("error")) {
+                                safeStatus->setText(
+                                    obj.value("error").toString("Failed to retrieve xpub."));
+                                return;
+                            }
+                            if (obj.contains("xpub")) {
+                                xpub = obj.value("xpub").toString().trimmed();
+                            }
+                        }
 
-                    // Save to wallet
-                    auto wallets =
-                        m_walletRepository->getWalletsByType(m_currentUserId, "bitcoin", true);
-                    if (wallets.success && !wallets.data.empty()) {
-                        auto updateRes = m_walletRepository->updateWallet(
-                            wallets.data.front().id, std::nullopt, path.toStdString(),
-                            xpub.toStdString());
-                        if (updateRes.success) {
-                            safeDialog->accept();
-                            loadAdvancedSettings();
-                            QMessageBox::information(this, "Success",
-                                                     "Hardware wallet imported successfully.");
+                        if (xpub.isEmpty() || xpub.contains("error", Qt::CaseInsensitive)) {
+                            safeStatus->setText(errorOutput.isEmpty() ? "Failed to retrieve xpub."
+                                                                      : errorOutput);
+                            return;
+                        }
+
+                        if (!m_walletRepository || m_currentUserId <= 0) {
+                            safeStatus->setText("Wallet repository is unavailable.");
+                            return;
+                        }
+
+                        // Save to wallet
+                        auto wallets =
+                            m_walletRepository->getWalletsByType(m_currentUserId, "bitcoin", true);
+                        if (wallets.success && !wallets.data.empty()) {
+                            auto updateRes = m_walletRepository->updateWallet(
+                                wallets.data.front().id, std::nullopt, path.toStdString(),
+                                xpub.toStdString());
+                            if (updateRes.success) {
+                                safeDialog->accept();
+                                loadAdvancedSettings();
+                                QMessageBox::information(this, "Success",
+                                                         "Hardware wallet imported successfully.");
+                            } else {
+                                safeStatus->setText("Database error saving wallet.");
+                            }
                         } else {
-                            safeStatus->setText("Database error saving wallet.");
+                            safeStatus->setText("No Bitcoin wallet found for user.");
                         }
-                    } else {
-                        safeStatus->setText("No Bitcoin wallet found for user.");
-                    }
-                });
+                    });
 
             timeoutTimer->start();
             process->start("hwi", args);
@@ -1768,8 +1764,8 @@ void QtSettingsUI::loadAdvancedSettings() {
         if (!m_walletRepository) {
             m_hardwareStatusLabel->setText("Hardware wallet status unavailable.");
         } else {
-            auto walletResult = m_walletRepository->getWalletsByType(m_currentUserId, "bitcoin",
-                                                                     true);
+            auto walletResult =
+                m_walletRepository->getWalletsByType(m_currentUserId, "bitcoin", true);
             if (!walletResult.success) {
                 m_hardwareStatusLabel->setText("Unable to load hardware wallet status.");
             } else if (walletResult.data.empty()) {

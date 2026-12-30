@@ -1088,11 +1088,9 @@ void QtWalletUI::onSendLINKClicked() {
                     walletRepository, ethereumWallet, QString::fromLatin1(kLinkSymbol),
                     displayAmount, generation);
             } catch (const std::exception& e) {
-                output.errorMessage =
-                    QString("Failed to send LINK transaction:\n%1").arg(e.what());
+                output.errorMessage = QString("Failed to send LINK transaction:\n%1").arg(e.what());
             } catch (...) {
-                output.errorMessage =
-                    "Failed to send LINK transaction due to an unexpected error.";
+                output.errorMessage = "Failed to send LINK transaction due to an unexpected error.";
             }
             return output;
         });
@@ -2088,58 +2086,58 @@ void QtWalletUI::updateResponsiveLayout() {
 
     if (windowWidth <= 480) {
         // Very small screens (phones portrait) - compact layout
-        topMargin = m_themeManager->spacing(3);        // 12px
-        horizontalMargin = m_themeManager->spacing(2); // 8px
-        bottomMargin = m_themeManager->spacing(2);     // 8px
-        contentMargin = m_themeManager->spacing(2);    // 8px
-        spacing = m_themeManager->spacing(2) + 2;      // 10px
+        topMargin = m_themeManager->spacing(3);         // 12px
+        horizontalMargin = m_themeManager->spacing(2);  // 8px
+        bottomMargin = m_themeManager->spacing(2);      // 8px
+        contentMargin = m_themeManager->spacing(2);     // 8px
+        spacing = m_themeManager->spacing(2) + 2;       // 10px
     } else if (windowWidth <= 768) {
         // Small screens (phones landscape, small tablets) - compact layout
-        topMargin = m_themeManager->spacing(4);        // 16px
-        horizontalMargin = m_themeManager->spacing(3); // 12px
-        bottomMargin = m_themeManager->spacing(3);     // 12px
-        contentMargin = m_themeManager->spacing(3);    // 12px
-        spacing = m_themeManager->spacing(3);          // 12px
+        topMargin = m_themeManager->spacing(4);         // 16px
+        horizontalMargin = m_themeManager->spacing(3);  // 12px
+        bottomMargin = m_themeManager->spacing(3);      // 12px
+        contentMargin = m_themeManager->spacing(3);     // 12px
+        spacing = m_themeManager->spacing(3);           // 12px
     } else if (windowWidth <= 1024) {
         // Tablets and small laptops - balanced layout
-        topMargin = m_themeManager->spacing(5);        // 20px
-        horizontalMargin = m_themeManager->spacing(4); // 16px
-        bottomMargin = m_themeManager->spacing(4);     // 16px
-        contentMargin = m_themeManager->spacing(4);    // 16px
-        spacing = m_themeManager->spacing(4);          // 16px
+        topMargin = m_themeManager->spacing(5);         // 20px
+        horizontalMargin = m_themeManager->spacing(4);  // 16px
+        bottomMargin = m_themeManager->spacing(4);      // 16px
+        contentMargin = m_themeManager->spacing(4);     // 16px
+        spacing = m_themeManager->spacing(4);           // 16px
     } else if (windowWidth <= 1366) {
         // Common laptop screens (1366x768) - balanced layout
-        topMargin = m_themeManager->spacing(6);        // 24px
-        horizontalMargin = m_themeManager->spacing(5); // 20px
-        bottomMargin = m_themeManager->spacing(4);     // 16px
+        topMargin = m_themeManager->spacing(6);          // 24px
+        horizontalMargin = m_themeManager->spacing(5);   // 20px
+        bottomMargin = m_themeManager->spacing(4);       // 16px
         contentMargin = m_themeManager->spacing(4) + 2;  // 18px
         spacing = m_themeManager->spacing(4) + 2;        // 18px
     } else if (windowWidth <= 1600) {
         // Medium laptop screens (1440p, 1536p, 1600p) - spacious layout
-        topMargin = m_themeManager->spacing(6) + 4;    // 28px
-        horizontalMargin = m_themeManager->spacing(6); // 24px
-        bottomMargin = m_themeManager->spacing(5);     // 20px
-        contentMargin = m_themeManager->spacing(5);    // 20px
-        spacing = m_themeManager->spacing(5);          // 20px
+        topMargin = m_themeManager->spacing(6) + 4;     // 28px
+        horizontalMargin = m_themeManager->spacing(6);  // 24px
+        bottomMargin = m_themeManager->spacing(5);      // 20px
+        contentMargin = m_themeManager->spacing(5);     // 20px
+        spacing = m_themeManager->spacing(5);           // 20px
     } else if (windowWidth <= 1920) {
         // Full HD laptops - spacious layout
-        topMargin = m_themeManager->spacing(8);        // 32px
-        horizontalMargin = m_themeManager->spacing(6); // 24px
-        bottomMargin = m_themeManager->spacing(5);     // 20px
+        topMargin = m_themeManager->spacing(8);          // 32px
+        horizontalMargin = m_themeManager->spacing(6);   // 24px
+        bottomMargin = m_themeManager->spacing(5);       // 20px
         contentMargin = m_themeManager->spacing(5) + 2;  // 22px
         spacing = m_themeManager->spacing(5) + 2;        // 22px
     } else if (windowWidth <= 2560) {
         // Large desktop monitors (1440p, QHD) - generous layout
-        topMargin = m_themeManager->spacing(8) + 4;    // 36px
-        horizontalMargin = m_themeManager->spacing(8); // 32px
-        bottomMargin = m_themeManager->spacing(6);     // 24px
+        topMargin = m_themeManager->spacing(8) + 4;      // 36px
+        horizontalMargin = m_themeManager->spacing(8);   // 32px
+        bottomMargin = m_themeManager->spacing(6);       // 24px
         contentMargin = m_themeManager->spacing(6) + 4;  // 28px
         spacing = m_themeManager->spacing(6);            // 24px
     } else {
         // 4K and ultra-wide monitors - luxurious layout
-        topMargin = m_themeManager->spacing(10);       // 40px
-        horizontalMargin = m_themeManager->spacing(10); // 40px
-        bottomMargin = m_themeManager->spacing(8);     // 32px
+        topMargin = m_themeManager->spacing(10);         // 40px
+        horizontalMargin = m_themeManager->spacing(10);  // 40px
+        bottomMargin = m_themeManager->spacing(8);       // 32px
         contentMargin = m_themeManager->spacing(6) + 8;  // 32px
         spacing = m_themeManager->spacing(6) + 2;        // 26px
     }
@@ -2481,8 +2479,7 @@ void QtWalletUI::fetchRealBalance() {
                 }
             } catch (const std::exception& e) {
                 if (result.errorMessage.empty()) {
-                    result.errorMessage =
-                        "Failed to fetch LINK balance: " + std::string(e.what());
+                    result.errorMessage = "Failed to fetch LINK balance: " + std::string(e.what());
                 }
             }
         }
@@ -2801,8 +2798,8 @@ QtWalletUI::SendOperationResult QtWalletUI::sendRealTokenTransaction(
     Crypto::SecureWipeGuard passwordGuard(passwordStd.empty() ? nullptr : passwordStd.data(),
                                           passwordStd.size());
 
-    std::vector<uint8_t> privateKeyBytes = derivePrivateKeyForAddress(
-        fromAddress, password, walletRepository, userId);
+    std::vector<uint8_t> privateKeyBytes =
+        derivePrivateKeyForAddress(fromAddress, password, walletRepository, userId);
     auto privateKeyGuard = qScopeGuard([&privateKeyBytes]() {
         Crypto::SecureWipeVector(privateKeyBytes);
     });
@@ -2827,17 +2824,16 @@ QtWalletUI::SendOperationResult QtWalletUI::sendRealTokenTransaction(
     }
 
     output.success = true;
-    output.successMessage =
-        QString(
-            "Transaction sent successfully!\n\n"
-            "Transaction Hash:\n%1\n\n"
-            "Amount: %2 %3\n"
-            "Gas Fee: %4 ETH\n\n"
-            "You can track this transaction on Etherscan.")
-            .arg(QString::fromStdString(result.transaction_hash))
-            .arg(displayAmount)
-            .arg(tokenSymbol)
-            .arg(QString::number(result.total_cost_eth, 'f', 8));
+    output.successMessage = QString(
+                                "Transaction sent successfully!\n\n"
+                                "Transaction Hash:\n%1\n\n"
+                                "Amount: %2 %3\n"
+                                "Gas Fee: %4 ETH\n\n"
+                                "You can track this transaction on Etherscan.")
+                                .arg(QString::fromStdString(result.transaction_hash))
+                                .arg(displayAmount)
+                                .arg(tokenSymbol)
+                                .arg(QString::number(result.total_cost_eth, 'f', 8));
     return output;
 }
 

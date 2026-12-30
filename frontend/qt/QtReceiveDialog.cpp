@@ -79,8 +79,7 @@ void QtReceiveDialog::setupUI() {
     const bool isLitecoin = (m_chainType == ChainType::LITECOIN);
     const bool isLink = (m_chainType == ChainType::LINK);
     const bool isBitcoinLike = isBitcoin || isLitecoin;
-    const QString coinSymbol =
-        isBitcoin ? "BTC" : (isLitecoin ? "LTC" : (isLink ? "LINK" : "ETH"));
+    const QString coinSymbol = isBitcoin ? "BTC" : (isLitecoin ? "LTC" : (isLink ? "LINK" : "ETH"));
     const QString coinName =
         isBitcoin ? "Bitcoin" : (isLitecoin ? "Litecoin" : (isLink ? "Chainlink" : "Ethereum"));
 
@@ -93,10 +92,9 @@ void QtReceiveDialog::setupUI() {
     m_titleLabel->setFont(titleFont);
     m_contentLayout->addWidget(m_titleLabel);
 
-    m_subtitleLabel = new QLabel(
-        isLink ? "Share this address to receive LINK (ERC-20). "
-                 "Only send LINK on the Ethereum network."
-               : "Share this address to receive payments");
+    m_subtitleLabel = new QLabel(isLink ? "Share this address to receive LINK (ERC-20). "
+                                          "Only send LINK on the Ethereum network."
+                                        : "Share this address to receive payments");
     m_subtitleLabel->setAlignment(Qt::AlignCenter);
     m_subtitleLabel->setWordWrap(true);
     m_subtitleLabel->setStyleSheet(

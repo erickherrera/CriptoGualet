@@ -167,6 +167,6 @@ class QtSendDialog : public QDialog {
     QString m_proposeGasPrice;
     QString m_fastGasPrice;
     uint64_t m_gasLimit;
-    static constexpr uint64_t DEFAULT_GAS_LIMIT = 21000;        // Standard ETH transfer
+    static constexpr uint64_t DEFAULT_GAS_LIMIT = 21000;         // Standard ETH transfer
     static constexpr uint64_t DEFAULT_ERC20_GAS_LIMIT = 100000;  // ERC-20 token transfer
 };
