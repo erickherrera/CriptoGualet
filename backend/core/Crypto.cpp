@@ -7,6 +7,9 @@
 #include <wincrypt.h>
 #endif
 
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #ifndef _WIN32
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -865,6 +868,25 @@ bool LoadBIP39Wordlist(std::vector<std::string>& wordlist) {
         // For development: exe in build/bin/Release or build/bin/Debug
         possiblePaths.push_back(
             (exeDir.parent_path().parent_path().parent_path() / "assets" / "bip39" / "english.txt")
+                .string());
+    }
+#elif defined(__APPLE__)
+    char exePath[PATH_MAX];
+    uint32_t exePathSize = sizeof(exePath);
+    if (_NSGetExecutablePath(exePath, &exePathSize) == 0) {
+        std::filesystem::path exeDir = std::filesystem::path(exePath).parent_path();
+
+        // Installed app bundle: CriptoGualetQt.app/Contents/Resources/assets/bip39/english.txt
+        possiblePaths.push_back(
+            (exeDir.parent_path() / "Resources" / "assets" / "bip39" / "english.txt").string());
+
+        // Alternate bundle/binary-adjacent layout
+        possiblePaths.push_back((exeDir / "assets" / "bip39" / "english.txt").string());
+
+        // Development path: out/build/macos-dbg/bin/CriptoGualetQt.app/Contents/MacOS/...
+        possiblePaths.push_back(
+            (exeDir.parent_path().parent_path().parent_path().parent_path().parent_path() /
+             "assets" / "bip39" / "english.txt")
                 .string());
     }
 #else

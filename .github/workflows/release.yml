@@ -215,10 +215,104 @@ jobs:
           ${{github.workspace}}/build/linux/release/*.rpm
         retention-days: 5
 
+  # macOS Release Build
+  build-macos:
+    name: Build macOS (arm64)
+    runs-on: macos-15
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Install macOS dependencies
+      run: |
+        brew install cmake ninja pkg-config qtbase qtsvg sqlcipher
+
+    - name: Setup vcpkg
+      uses: lukka/run-vcpkg@v11
+      with:
+        vcpkgGitCommitId: '4bb07a326d9b9bce3703272a509e5bc25dd9cfd5'
+
+    - name: Cache vcpkg
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{github.workspace}}/vcpkg_installed
+          ${{github.workspace}}/vcpkg
+        key: vcpkg-release-macos-${{ hashFiles('vcpkg.json') }}
+        restore-keys: |
+          vcpkg-release-macos-
+
+    - name: Configure CMake for macOS Release
+      shell: bash
+      run: |
+        set -euo pipefail
+        QTBASE_PREFIX="$(brew --prefix qtbase)"
+        QTSVG_PREFIX="$(brew --prefix qtsvg)"
+
+        cmake -B "${{github.workspace}}/build/macos" \
+          -S "${{github.workspace}}" \
+          -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX="${{github.workspace}}/build/macos/install" \
+          -DCMAKE_TOOLCHAIN_FILE="${{github.workspace}}/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+          -DVCPKG_TARGET_TRIPLET=arm64-osx \
+          -DVCPKG_INSTALLED_DIR="${{github.workspace}}/vcpkg_installed" \
+          -DCMAKE_PREFIX_PATH="${QTBASE_PREFIX};${QTSVG_PREFIX}" \
+          -DCPACK_SYSTEM_NAME=macOS-arm64 \
+          -DBUILD_TESTS=OFF \
+          -DBUILD_GUI_QT=ON
+
+    - name: Build macOS Release
+      shell: bash
+      run: |
+        set -euo pipefail
+        cmake --build "${{github.workspace}}/build/macos" --parallel "$(sysctl -n hw.ncpu)"
+
+    - name: Run CPack for macOS
+      working-directory: ${{github.workspace}}/build/macos
+      shell: bash
+      run: |
+        set -euo pipefail
+        cpack -G "DragNDrop;ZIP" -C Release -B "${{github.workspace}}/build/macos/release"
+
+        echo "Created packages:"
+        ls -lh "${{github.workspace}}/build/macos/release"/*.dmg "${{github.workspace}}/build/macos/release"/*.zip
+
+    - name: Verify macOS App Bundle
+      shell: bash
+      run: |
+        set -euo pipefail
+        DMG="$(ls "${{github.workspace}}/build/macos/release"/*.dmg | head -n 1)"
+        MOUNT_DIR="$(mktemp -d)"
+        hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT_DIR"
+        trap 'hdiutil detach "$MOUNT_DIR" -quiet || true; rmdir "$MOUNT_DIR" || true' EXIT
+
+        APP_PATH="$MOUNT_DIR/CriptoGualetQt.app"
+        test -d "$APP_PATH"
+        test -f "$APP_PATH/Contents/MacOS/CriptoGualetQt"
+        test -f "$APP_PATH/Contents/Resources/assets/bip39/english.txt"
+        test -d "$APP_PATH/Contents/Frameworks/QtCore.framework"
+        echo "Checking non-system dylibs:"
+        otool -L "$APP_PATH/Contents/MacOS/CriptoGualetQt"
+        codesign --verify --deep --strict "$APP_PATH"
+        echo "macOS bundle verification succeeded."
+
+    - name: Upload macOS Release Package
+      uses: actions/upload-artifact@v4
+      with:
+        name: macos-release-packages
+        path: |
+          ${{github.workspace}}/build/macos/release/*.dmg
+          ${{github.workspace}}/build/macos/release/*.zip
+        retention-days: 5
+
   # Create GitHub Release
   create-release:
     name: Create GitHub Release
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -240,7 +334,13 @@ jobs:
       with:
         name: linux-release-packages
         path: ${{github.workspace}}/artifacts/linux
-        
+
+    - name: Download macOS packages
+      uses: actions/download-artifact@v4
+      with:
+        name: macos-release-packages
+        path: ${{github.workspace}}/artifacts/macos
+
     - name: List all artifacts
       run: |
         echo "=== Windows Packages ==="
@@ -248,6 +348,9 @@ jobs:
         echo ""
         echo "=== Linux Packages ==="
         ls -lh ${{github.workspace}}/artifacts/linux/
+        echo ""
+        echo "=== macOS Packages ==="
+        ls -lh ${{github.workspace}}/artifacts/macos/
 
     - name: Generate SBOM
       uses: anchore/sbom-action@v0
@@ -277,6 +380,14 @@ jobs:
           echo "" >> ${{github.workspace}}/checksums.txt
         done
 
+        echo "#### macOS" >> checksums.txt
+        cd ${{github.workspace}}/artifacts/macos
+        for f in *; do
+          echo "$f:" >> ${{github.workspace}}/checksums.txt
+          sha256sum "$f" >> ${{github.workspace}}/checksums.txt
+          echo "" >> ${{github.workspace}}/checksums.txt
+        done
+
         echo "#### Software Bill of Materials" >> ${{github.workspace}}/checksums.txt
         sha256sum ${{github.workspace}}/sbom.spdx.json >> ${{github.workspace}}/checksums.txt
 
@@ -292,6 +403,7 @@ jobs:
         files: |
           ${{github.workspace}}/artifacts/windows/*
           ${{github.workspace}}/artifacts/linux/*
+          ${{github.workspace}}/artifacts/macos/*
           ${{github.workspace}}/checksums.txt
           ${{github.workspace}}/sbom.spdx.json
         body: |
@@ -309,26 +421,35 @@ jobs:
           - TAR.GZ Archive (.tar.gz) - Universal package
           - DEB Package (.deb) - Debian/Ubuntu
           - RPM Package (.rpm) - Fedora/RHEL
-          
+
+          #### macOS (Apple Silicon)
+          - Disk Image (.dmg) - Recommended for macOS users
+          - ZIP Archive (.zip) - Portable app bundle
+
           ### Installation Instructions
-          
+
           **Windows:**
           1. Run the `.exe` installer
           2. Follow the installation wizard
           3. Launch CriptoGualet from the Start menu or Desktop shortcut
-          
+
           **Linux:**
           - **DEB:** `sudo dpkg -i CriptoGualet_*.deb`
           - **RPM:** `sudo rpm -i CriptoGualet_*.rpm`
           - **TAR.GZ:** Extract and run `./CriptoGualetQt`
-          
+
+          **macOS:**
+          1. Open the `.dmg` and drag `CriptoGualetQt.app` into **Applications**
+          2. Because this release is ad-hoc signed (not yet Apple notarized), on first launch right-click **CriptoGualetQt.app** → **Open** (or run `xattr -cr /Applications/CriptoGualetQt.app`)
+
           ### Checksums and SBOM
           See `checksums.txt` for SHA256 checksums of all files, and
           `sbom.spdx.json` for the software bill of materials.
-          
+
           ### Requirements
-          
+
           - Windows 10/11 (64-bit)
           - Linux (64-bit) with Qt 6.x
+          - macOS 13+ (Apple Silicon / arm64)
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

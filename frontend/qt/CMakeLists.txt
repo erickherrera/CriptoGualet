@@ -117,7 +117,9 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
   # Cross-platform compiler flags with security for Qt target
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT WIN32)
     target_compile_options(CriptoGualetQt PRIVATE -Wall -Wextra -Wpedantic -fstack-protector-strong -fPIE -Wno-unused-parameter -Wno-ctad-maybe-unsupported)
-    target_link_options(CriptoGualetQt PRIVATE -fPIE -pie)
+    if(NOT APPLE)
+      target_link_options(CriptoGualetQt PRIVATE -fPIE -pie)
+    endif()
   elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND WIN32)
     target_compile_options(CriptoGualetQt PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-parameter -Wno-ctad-maybe-unsupported)
     # Critical ClangCL + Qt ABI compatibility
@@ -212,10 +214,15 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
   
   if(EXISTS "${ASSETS_SOURCE_DIR}")
     message(STATUS "Installing assets from: ${ASSETS_SOURCE_DIR}")
+    if(APPLE)
+      set(ASSETS_INSTALL_DEST "CriptoGualetQt.app/Contents/Resources/assets")
+    else()
+      set(ASSETS_INSTALL_DEST "${CMAKE_INSTALL_BINDIR}/assets")
+    endif()
     install(DIRECTORY "${ASSETS_SOURCE_DIR}/"
-            DESTINATION ${CMAKE_INSTALL_BINDIR}/assets
+            DESTINATION ${ASSETS_INSTALL_DEST}
             COMPONENT Runtime
-            FILES_MATCHING 
+            FILES_MATCHING
             PATTERN "*.txt"
             PATTERN "*.json")
     
@@ -583,29 +590,74 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
     # -----------------------------------------------------------------------------
     # macOS Bundle Handling
     # -----------------------------------------------------------------------------
-    # On macOS, the executable target has MACOSX_BUNDLE set (see target
-    # definition above), so installing the RUNTIME places CriptoGualetQt.app
-    # at the install root (BUNDLE DESTINATION "."). fixup_bundle then
-    # rewrites @rpath/@executable_path references and copies the Qt
-    # frameworks/libraries into the bundle.
-    install(CODE "
-      include(BundleUtilities)
+    # On macOS, the executable target has MACOSX_BUNDLE set, so installing the
+    # RUNTIME places CriptoGualetQt.app at the install root (BUNDLE DESTINATION ".").
+    # Prefer Qt's official macdeployqt to bundle Qt frameworks, plugins, and
+    # rewrite non-system library paths (e.g. Homebrew libsqlcipher.dylib), then
+    # ad-hoc sign the bundle for Apple Silicon launch compatibility.
+    find_program(MACDEPLOYQT_EXECUTABLE
+      NAMES macdeployqt
+      HINTS
+        "${Qt6_DIR}/../../../bin"
+        "/opt/homebrew/bin"
+        "/usr/local/bin"
+      DOC "Qt macdeployqt deployment tool")
 
-      set(BUNDLE_PATH \"\${CMAKE_INSTALL_PREFIX}/CriptoGualetQt.app\")
+    if(MACDEPLOYQT_EXECUTABLE)
+      message(STATUS "macdeployqt: ${MACDEPLOYQT_EXECUTABLE}")
+      install(CODE "
+        set(BUNDLE_PATH \"\${CMAKE_INSTALL_PREFIX}/CriptoGualetQt.app\")
+        set(MACDEPLOYQT_EXE \"${MACDEPLOYQT_EXECUTABLE}\")
 
-      if(EXISTS \"\${BUNDLE_PATH}\")
-        set(SEARCH_DIRS
-          \"${Qt6_DIR}/../../../lib\"
-          \"/usr/local/lib\"
-          \"/opt/homebrew/lib\"
-        )
+        if(EXISTS \"\${BUNDLE_PATH}\")
+          message(STATUS \"Running macdeployqt on \${BUNDLE_PATH}...\")
+          execute_process(
+            COMMAND \"\${MACDEPLOYQT_EXE}\"
+                    \"\${BUNDLE_PATH}\"
+                    -always-overwrite
+            RESULT_VARIABLE DEPLOY_RESULT
+            OUTPUT_VARIABLE DEPLOY_OUTPUT
+            ERROR_VARIABLE DEPLOY_ERROR
+          )
+          if(NOT DEPLOY_RESULT EQUAL 0)
+            message(FATAL_ERROR \"macdeployqt failed (\${DEPLOY_RESULT}): \${DEPLOY_ERROR}\")
+          endif()
 
-        fixup_bundle(\"\${BUNDLE_PATH}\" \"\" \"\${SEARCH_DIRS}\")
-        message(STATUS \"fixup_bundle completed for \${BUNDLE_PATH}\")
-      else()
-        message(WARNING \"Expected app bundle not found: \${BUNDLE_PATH}\")
-      endif()
-    " COMPONENT Runtime)
+          message(STATUS \"Ad-hoc signing \${BUNDLE_PATH}...\")
+          execute_process(
+            COMMAND codesign --force --deep --sign - \"\${BUNDLE_PATH}\"
+            RESULT_VARIABLE SIGN_RESULT
+            OUTPUT_VARIABLE SIGN_OUTPUT
+            ERROR_VARIABLE SIGN_ERROR
+          )
+          if(NOT SIGN_RESULT EQUAL 0)
+            message(WARNING \"Ad-hoc codesign failed (\${SIGN_RESULT}): \${SIGN_ERROR}\")
+          endif()
+        else()
+          message(WARNING \"Expected app bundle not found: \${BUNDLE_PATH}\")
+        endif()
+      " COMPONENT Runtime)
+    else()
+      message(WARNING "macdeployqt not found - falling back to fixup_bundle")
+      install(CODE "
+        include(BundleUtilities)
+
+        set(BUNDLE_PATH \"\${CMAKE_INSTALL_PREFIX}/CriptoGualetQt.app\")
+
+        if(EXISTS \"\${BUNDLE_PATH}\")
+          set(SEARCH_DIRS
+            \"${Qt6_DIR}/../../../lib\"
+            \"/usr/local/lib\"
+            \"/opt/homebrew/lib\"
+          )
+
+          fixup_bundle(\"\${BUNDLE_PATH}\" \"\" \"\${SEARCH_DIRS}\")
+          message(STATUS \"fixup_bundle completed for \${BUNDLE_PATH}\")
+        else()
+          message(WARNING \"Expected app bundle not found: \${BUNDLE_PATH}\")
+        endif()
+      " COMPONENT Runtime)
+    endif()
     
   elseif(UNIX AND NOT APPLE)
     # -----------------------------------------------------------------------------

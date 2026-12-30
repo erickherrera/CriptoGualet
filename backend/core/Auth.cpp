@@ -42,6 +42,9 @@ extern "C" {
 #include <wincrypt.h>
 #else
 #include <unistd.h>
+#ifdef __APPLE__
+#include <uuid/uuid.h>
+#endif
 #ifndef UNLEN
 #define UNLEN 256
 #endif
@@ -602,7 +605,15 @@ bool Auth::DeriveSecureEncryptionKey(std::string& outKey) {
         }
     }
 
-    // 3. Get machine-id (standard on most modern Linux distros)
+    // 3. Get hardware/machine identifier
+#ifdef __APPLE__
+    uuid_t hostUuid;
+    struct timespec uuidTimeout = {1, 0};
+    if (gethostuuid(hostUuid, &uuidTimeout) == 0) {
+        entropy.insert(entropy.end(), hostUuid, hostUuid + sizeof(hostUuid));
+    }
+#else
+    // Get machine-id (standard on most modern Linux distros)
     std::ifstream machineIdFile("/etc/machine-id");
     if (!machineIdFile) {
         machineIdFile.open("/var/lib/dbus/machine-id");
@@ -615,6 +626,7 @@ bool Auth::DeriveSecureEncryptionKey(std::string& outKey) {
             }
         }
     }
+#endif
 #endif
 
     // 4. Add application-specific constant salt
