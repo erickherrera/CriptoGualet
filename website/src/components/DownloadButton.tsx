@@ -75,7 +75,7 @@ export function DownloadButton({ release }: DownloadButtonProps) {
     : started
       ? "Download started"
       : isMacPending
-        ? "macOS build coming soon"
+        ? "Windows & Linux available"
         : asset
           ? `Download for ${detected.label}`
           : "View desktop releases";
@@ -94,8 +94,8 @@ export function DownloadButton({ release }: DownloadButtonProps) {
           .filter(Boolean)
           .join(" · ")
       : isMacPending
-        ? `${release.tagName} · Not packaged for macOS yet`
-        : "Available for Windows, Linux, and macOS";
+        ? `${release.tagName} · macOS build coming soon`
+        : "Available for Windows and Linux";
 
   const handleDownloadClick = () => {
     if (!isDirectDownload) return;
@@ -169,13 +169,17 @@ export function DownloadButton({ release }: DownloadButtonProps) {
               assets={release.linux.all}
               emptyText="No Linux assets in this release."
             />
-            <div className="h-px bg-zinc-200/70 dark:bg-zinc-800/80" />
-            <PlatformGroup
-              label="macOS"
-              icon={<AppleIcon className="h-3.5 w-3.5" />}
-              assets={release.macos.all}
-              emptyText="In development — not included in this release yet."
-            />
+            {release.macos.all.length > 0 && (
+              <>
+                <div className="h-px bg-zinc-200/70 dark:bg-zinc-800/80" />
+                <PlatformGroup
+                  label="macOS"
+                  icon={<AppleIcon className="h-3.5 w-3.5" />}
+                  assets={release.macos.all}
+                  emptyText=""
+                />
+              </>
+            )}
           </div>
 
           <div className="mt-4 flex items-center justify-between border-t border-zinc-200/70 pt-3.5 font-mono text-[11px] text-zinc-500 dark:border-zinc-800/80 dark:text-zinc-400">

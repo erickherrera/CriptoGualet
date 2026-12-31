@@ -17,7 +17,7 @@ const PILLARS = [
   {
     title: "Native desktop",
     description:
-      "Built in C++20 and Qt6 for responsive performance across Windows, Linux, and macOS.",
+      "Built in C++20 and Qt6 for responsive performance on Windows and Linux.",
   },
 ] as const;
 
