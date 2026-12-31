@@ -529,7 +529,9 @@ if(WIN32)
   # runtime is already present.
   set(CG_VCREDIST_CANDIDATES)
   if(DEFINED ENV{VCToolsRedistDir})
-    list(APPEND CG_VCREDIST_CANDIDATES "$ENV{VCToolsRedistDir}/vc_redist.x64.exe")
+    file(TO_CMAKE_PATH "$ENV{VCToolsRedistDir}" CG_VCTOOLS_REDIST_DIR)
+    list(APPEND CG_VCREDIST_CANDIDATES "${CG_VCTOOLS_REDIST_DIR}/vc_redist.x64.exe")
+    unset(CG_VCTOOLS_REDIST_DIR)
   endif()
   file(GLOB CG_VCREDIST_GLOB
     "C:/Program Files/Microsoft Visual Studio/*/*/VC/Redist/MSVC/*/vc_redist.x64.exe")

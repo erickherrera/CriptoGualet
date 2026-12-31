@@ -263,7 +263,7 @@ jobs:
           -DBUILD_TESTS=OFF \
           -DBUILD_GUI_QT=ON
 
-        if ! grep -q "^Qt6_DIR:PATH=/" "${{github.workspace}}/build/macos/CMakeCache.txt"; then
+        if ! grep -Eq "^Qt6_DIR:(PATH|UNINITIALIZED)=/" "${{github.workspace}}/build/macos/CMakeCache.txt"; then
           echo "ERROR: Qt6 was not found during macOS configure."
           grep -E "^(Qt6|BUILD_GUI_QT)" "${{github.workspace}}/build/macos/CMakeCache.txt" || true
           exit 1
