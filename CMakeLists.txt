@@ -229,7 +229,7 @@ if(BUILD_GUI_QT)
       message(STATUS "ClangCL+Qt6: Using MSVC-built Qt for ABI compatibility")
     endif()
   else()
-    message(WARNING "Qt6 not found - Qt GUI will not be built")
+    message(WARNING "Qt6 not found (${Qt6_NOT_FOUND_MESSAGE}) - Qt GUI will not be built")
     if(WIN32)
       message(STATUS "Install Qt6 MSVC 2022 64-bit for best ClangCL compatibility")
     else()
@@ -496,30 +496,29 @@ if(WIN32)
   set(CPACK_NSIS_EXECUTABLES_DIRECTORY "bin")
 
   # Start Menu + Desktop shortcuts
+  # Use \\\\ so CPackConfig.cmake retains \\ and emits single \ for NSIS.
   set(CPACK_NSIS_CREATE_ICONS_EXTRA
-    "CreateShortCut '$SMPROGRAMS\\$STARTMENU_FOLDER\\CriptoGualet.lnk' '$INSTDIR\\bin\\CriptoGualetQt.exe' '' '$INSTDIR\\bin\\CriptoGualetQt.exe' 0"
-    "\\n  CreateShortCut '$DESKTOP\\CriptoGualet.lnk' '$INSTDIR\\bin\\CriptoGualetQt.exe' '' '$INSTDIR\\bin\\CriptoGualetQt.exe' 0")
+    "CreateShortCut '$SMPROGRAMS\\\\$STARTMENU_FOLDER\\\\CriptoGualet.lnk' '$INSTDIR\\\\bin\\\\CriptoGualetQt.exe' '' '$INSTDIR\\\\bin\\\\CriptoGualetQt.exe' 0\n  CreateShortCut '$DESKTOP\\\\CriptoGualet.lnk' '$INSTDIR\\\\bin\\\\CriptoGualetQt.exe' '' '$INSTDIR\\\\bin\\\\CriptoGualetQt.exe' 0")
 
   set(CPACK_NSIS_DELETE_ICONS_EXTRA
-    "Delete '$SMPROGRAMS\\$STARTMENU_FOLDER\\CriptoGualet.lnk'
-     Delete '$DESKTOP\\CriptoGualet.lnk'")
+    "Delete '$SMPROGRAMS\\\\$STARTMENU_FOLDER\\\\CriptoGualet.lnk'\n  Delete '$DESKTOP\\\\CriptoGualet.lnk'")
 
   # Install the icon file explicitly so it can be referenced if needed
   install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/logo_criptogualet.ico"
           DESTINATION ${CMAKE_INSTALL_BINDIR}/resources/icons
           COMPONENT Runtime)
 
-  # Add/Remove Programs registry entries (single backslashes: NSIS strings do
-  # not process backslash escapes)
+  # Add/Remove Programs registry entries (\\\\ becomes \\ in CPackConfig.cmake,
+  # which parses to a single \ for NSIS).
   set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS "
-    WriteRegStr HKLM 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CriptoGualet' 'DisplayIcon' '$INSTDIR\\bin\\CriptoGualetQt.exe'
-    WriteRegStr HKLM 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CriptoGualet' 'Publisher' 'CriptoGualet Team'
-    WriteRegStr HKLM 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CriptoGualet' 'URLInfoAbout' 'https://github.com/erickherrera/CriptoGualet'
-    WriteRegStr HKLM 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CriptoGualet' 'DisplayVersion' '${CPACK_PACKAGE_VERSION}'
+    WriteRegStr HKLM 'Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\CriptoGualet' 'DisplayIcon' '$INSTDIR\\\\bin\\\\CriptoGualetQt.exe'
+    WriteRegStr HKLM 'Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\CriptoGualet' 'Publisher' 'CriptoGualet Team'
+    WriteRegStr HKLM 'Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\CriptoGualet' 'URLInfoAbout' 'https://github.com/erickherrera/CriptoGualet'
+    WriteRegStr HKLM 'Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\CriptoGualet' 'DisplayVersion' '${CPACK_PACKAGE_VERSION}'
   ")
 
   set(CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS "
-    DeleteRegKey HKLM 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CriptoGualet'
+    DeleteRegKey HKLM 'Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\CriptoGualet'
   ")
 
   # ---------------------------------------------------------------------------
@@ -558,7 +557,7 @@ if(WIN32)
     set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS "${CPACK_NSIS_EXTRA_INSTALL_COMMANDS}
       ; Install Visual C++ Redistributable
       DetailPrint 'Installing Visual C++ Redistributable...'
-      nsExec::ExecToLog '$INSTDIR\\redist\\vc_redist.x64.exe /install /quiet /norestart'
+      nsExec::ExecToLog '$INSTDIR\\\\redist\\\\vc_redist.x64.exe /install /quiet /norestart'
       Pop $0
       DetailPrint 'VC++ Redistributable installation returned: $0'
     ")

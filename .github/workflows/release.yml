@@ -57,6 +57,8 @@ jobs:
         key: vcpkg-release-win-${{ hashFiles('vcpkg.json') }}
         restore-keys: |
           vcpkg-release-win-
+          vcpkg-Windows-${{ hashFiles('vcpkg.json') }}
+          vcpkg-Windows-
           
     - name: Configure CMake for Windows Release
       shell: pwsh
@@ -242,6 +244,7 @@ jobs:
       shell: bash
       run: |
         set -euo pipefail
+        BREW_PREFIX="$(brew --prefix)"
         QTBASE_PREFIX="$(brew --prefix qtbase)"
         QTSVG_PREFIX="$(brew --prefix qtsvg)"
 
@@ -253,10 +256,23 @@ jobs:
           -DCMAKE_TOOLCHAIN_FILE="${{github.workspace}}/vcpkg/scripts/buildsystems/vcpkg.cmake" \
           -DVCPKG_TARGET_TRIPLET=arm64-osx \
           -DVCPKG_INSTALLED_DIR="${{github.workspace}}/vcpkg_installed" \
-          -DCMAKE_PREFIX_PATH="${QTBASE_PREFIX};${QTSVG_PREFIX}" \
+          -DQt6_DIR="${BREW_PREFIX}/lib/cmake/Qt6" \
+          -DQt6Svg_DIR="${QTSVG_PREFIX}/lib/cmake/Qt6Svg" \
+          -DCMAKE_PREFIX_PATH="${BREW_PREFIX};${QTBASE_PREFIX};${QTSVG_PREFIX}" \
           -DCPACK_SYSTEM_NAME=macOS-arm64 \
           -DBUILD_TESTS=OFF \
           -DBUILD_GUI_QT=ON
+
+        if ! grep -q "^Qt6_DIR:PATH=/" "${{github.workspace}}/build/macos/CMakeCache.txt"; then
+          echo "ERROR: Qt6 was not found during macOS configure."
+          grep -E "^(Qt6|BUILD_GUI_QT)" "${{github.workspace}}/build/macos/CMakeCache.txt" || true
+          exit 1
+        fi
+        if ! grep -q "^BUILD_GUI_QT:BOOL=ON$" "${{github.workspace}}/build/macos/CMakeCache.txt"; then
+          echo "ERROR: BUILD_GUI_QT was disabled during macOS configure."
+          grep -E "^(Qt6|BUILD_GUI_QT)" "${{github.workspace}}/build/macos/CMakeCache.txt" || true
+          exit 1
+        fi
 
     - name: Build macOS Release
       shell: bash
