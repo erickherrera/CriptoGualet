@@ -25,13 +25,8 @@ env:
 jobs:
   # Windows Release Build
   build-windows:
-    name: Build Windows (${{ matrix.config.generator }})
+    name: Build Windows
     runs-on: windows-latest
-    strategy:
-      matrix:
-        config:
-          - generator: "Visual Studio 17 2022"
-            toolset: "v143"
     
     steps:
     - name: Checkout code
@@ -70,8 +65,6 @@ jobs:
         
         cmake -B ${{github.workspace}}/build/windows `
           -S ${{github.workspace}} `
-          -G "${{ matrix.config.generator }}"`
-          -T ${{ matrix.config.toolset }} `
           -DCMAKE_BUILD_TYPE=Release `
           -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/build/windows/install `
           -DCMAKE_TOOLCHAIN_FILE=${{github.workspace}}/vcpkg/scripts/buildsystems/vcpkg.cmake `
