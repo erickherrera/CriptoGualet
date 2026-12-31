@@ -193,9 +193,8 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
   #      install root for CPack DragNDrop; on other platforms a plain binary in
   #      ${CMAKE_INSTALL_BINDIR} (bin).
   install(TARGETS CriptoGualetQt
-          BUNDLE DESTINATION .
-          RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-          COMPONENT Runtime)
+          BUNDLE DESTINATION . COMPONENT Runtime
+          RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime)
 
   # 2. Install Assets (BIP39 wordlists, etc.)
   # CRITICAL: The assets folder contains the BIP39 wordlist required for seed generation.
@@ -631,7 +630,7 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
             ERROR_VARIABLE SIGN_ERROR
           )
           if(NOT SIGN_RESULT EQUAL 0)
-            message(WARNING \"Ad-hoc codesign failed (\${SIGN_RESULT}): \${SIGN_ERROR}\")
+            message(FATAL_ERROR \"Ad-hoc codesign failed (\${SIGN_RESULT}): \${SIGN_ERROR}\")
           endif()
         else()
           message(WARNING \"Expected app bundle not found: \${BUNDLE_PATH}\")

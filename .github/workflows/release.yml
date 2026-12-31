@@ -300,12 +300,18 @@ jobs:
         trap 'hdiutil detach "$MOUNT_DIR" -quiet || true; rmdir "$MOUNT_DIR" || true' EXIT
 
         APP_PATH="$MOUNT_DIR/CriptoGualetQt.app"
-        test -d "$APP_PATH"
-        test -f "$APP_PATH/Contents/MacOS/CriptoGualetQt"
-        test -f "$APP_PATH/Contents/Resources/assets/bip39/english.txt"
-        test -d "$APP_PATH/Contents/Frameworks/QtCore.framework"
-        echo "Checking non-system dylibs:"
+        echo "DMG contents:"
+        ls -la "$MOUNT_DIR"
+        test -d "$APP_PATH" || { echo "ERROR: Missing $APP_PATH"; exit 1; }
+        test -f "$APP_PATH/Contents/MacOS/CriptoGualetQt" || { echo "ERROR: Missing executable"; exit 1; }
+        test -f "$APP_PATH/Contents/Resources/assets/bip39/english.txt" || { echo "ERROR: Missing BIP-39 wordlist"; exit 1; }
+        test -d "$APP_PATH/Contents/Frameworks/QtCore.framework" || { echo "ERROR: Missing QtCore.framework"; exit 1; }
+        echo "Checking linked dylibs:"
         otool -L "$APP_PATH/Contents/MacOS/CriptoGualetQt"
+        if otool -L "$APP_PATH/Contents/MacOS/CriptoGualetQt" | grep -Eq '/opt/homebrew|/usr/local'; then
+          echo "ERROR: Non-relocatable Homebrew/usr/local dylib reference found!"
+          exit 1
+        fi
         codesign --verify --deep --strict "$APP_PATH"
         echo "macOS bundle verification succeeded."
 
