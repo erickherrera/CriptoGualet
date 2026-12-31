@@ -221,7 +221,7 @@ jobs:
 
     - name: Install macOS dependencies
       run: |
-        brew install cmake ninja pkg-config qtbase qtsvg sqlcipher
+        brew install cmake ninja pkg-config autoconf automake libtool autoconf-archive qtbase qtsvg sqlcipher
 
     - name: Setup vcpkg
       uses: lukka/run-vcpkg@v11
