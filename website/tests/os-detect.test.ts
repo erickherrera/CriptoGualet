@@ -20,7 +20,7 @@ import {
   assert.equal(asset?.name, "CriptoGualet-1.0.0-win64.exe");
 }
 
-// macOS Apple Silicon (v1.0.4 includes arm64 drag-and-drop DMG)
+// macOS Apple Silicon (v1.0.5 includes arm64 drag-and-drop DMG)
 {
   const result = detectPlatform({
     userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",

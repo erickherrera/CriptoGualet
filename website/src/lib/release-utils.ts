@@ -221,74 +221,74 @@ export function formatBytes(bytes: number): string {
   return `${Math.round(kb)} KB`;
 }
 
-// Verified snapshot from GitHub release v1.0.4 so static builds stay accurate
+// Verified snapshot from GitHub release v1.0.5 so static builds stay accurate
 // even if the GitHub API is unreachable or rate-limited.
 export const FALLBACK_RELEASE: ReleaseInfo = parseGitHubRelease({
-  tag_name: "v1.0.4",
-  name: "v1.0.4",
-  published_at: "2027-01-01T19:04:40Z",
-  html_url: "https://github.com/erickherrera/CriptoGualet/releases/tag/v1.0.4",
+  tag_name: "v1.0.5",
+  name: "v1.0.5",
+  published_at: "2027-01-01T20:17:26Z",
+  html_url: "https://github.com/erickherrera/CriptoGualet/releases/tag/v1.0.5",
   assets: [
     {
       name: "CriptoGualet-1.0.0-win64.exe",
       browser_download_url:
-        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.4/CriptoGualet-1.0.0-win64.exe",
-      size: 56579178,
+        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.5/CriptoGualet-1.0.0-win64.exe",
+      size: 56584524,
       content_type: "application/x-msdos-program",
     },
     {
       name: "CriptoGualet-1.0.0-win64.zip",
       browser_download_url:
-        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.4/CriptoGualet-1.0.0-win64.zip",
-      size: 67227237,
+        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.5/CriptoGualet-1.0.0-win64.zip",
+      size: 67233522,
       content_type: "application/zip",
     },
     {
       name: "CriptoGualet-1.0.0-Linux.deb",
       browser_download_url:
-        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.4/CriptoGualet-1.0.0-Linux.deb",
-      size: 32664312,
+        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.5/CriptoGualet-1.0.0-Linux.deb",
+      size: 32724316,
       content_type: "application/x-debian-package",
     },
     {
       name: "CriptoGualet-1.0.0-Linux.rpm",
       browser_download_url:
-        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.4/CriptoGualet-1.0.0-Linux.rpm",
-      size: 32511956,
+        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.5/CriptoGualet-1.0.0-Linux.rpm",
+      size: 32575201,
       content_type: "application/x-redhat-package-manager",
     },
     {
       name: "CriptoGualet-1.0.0-Linux.tar.gz",
       browser_download_url:
-        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.4/CriptoGualet-1.0.0-Linux.tar.gz",
-      size: 32657025,
+        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.5/CriptoGualet-1.0.0-Linux.tar.gz",
+      size: 32722460,
       content_type: "application/gzip",
     },
     {
       name: "CriptoGualet-1.0.0-macOS-arm64.dmg",
       browser_download_url:
-        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.4/CriptoGualet-1.0.0-macOS-arm64.dmg",
-      size: 37279232,
+        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.5/CriptoGualet-1.0.0-macOS-arm64.dmg",
+      size: 37278720,
       content_type: "application/x-apple-diskimage",
     },
     {
       name: "CriptoGualet-1.0.0-macOS-arm64.zip",
       browser_download_url:
-        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.4/CriptoGualet-1.0.0-macOS-arm64.zip",
-      size: 60699817,
+        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.5/CriptoGualet-1.0.0-macOS-arm64.zip",
+      size: 60751388,
       content_type: "application/zip",
     },
     {
       name: "checksums.txt",
       browser_download_url:
-        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.4/checksums.txt",
+        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.5/checksums.txt",
       size: 1082,
       content_type: "text/plain",
     },
     {
       name: "sbom.spdx.json",
       browser_download_url:
-        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.4/sbom.spdx.json",
+        "https://github.com/erickherrera/CriptoGualet/releases/download/v1.0.5/sbom.spdx.json",
       size: 10233,
       content_type: "application/json",
     },
