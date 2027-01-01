@@ -376,37 +376,53 @@ jobs:
         upload-artifact: false
 
     - name: Generate Checksums
+      shell: bash
       run: |
-        echo "### SHA256 Checksums" > checksums.txt
-        echo "" >> checksums.txt
-        echo "#### Windows" >> checksums.txt
-        cd ${{github.workspace}}/artifacts/windows
-        for f in *; do
-          echo "$f:" >> ${{github.workspace}}/checksums.txt
-          sha256sum "$f" >> ${{github.workspace}}/checksums.txt
-          echo "" >> ${{github.workspace}}/checksums.txt
-        done
-        
-        echo "#### Linux" >> checksums.txt
-        cd ${{github.workspace}}/artifacts/linux
-        for f in *; do
-          echo "$f:" >> ${{github.workspace}}/checksums.txt
-          sha256sum "$f" >> ${{github.workspace}}/checksums.txt
-          echo "" >> ${{github.workspace}}/checksums.txt
-        done
+        set -euo pipefail
+        OUT="${{github.workspace}}/checksums.txt"
 
-        echo "#### macOS" >> checksums.txt
-        cd ${{github.workspace}}/artifacts/macos
-        for f in *; do
-          echo "$f:" >> ${{github.workspace}}/checksums.txt
-          sha256sum "$f" >> ${{github.workspace}}/checksums.txt
-          echo "" >> ${{github.workspace}}/checksums.txt
-        done
+        {
+          echo "### SHA256 Checksums"
+          echo ""
 
-        echo "#### Software Bill of Materials" >> ${{github.workspace}}/checksums.txt
-        sha256sum ${{github.workspace}}/sbom.spdx.json >> ${{github.workspace}}/checksums.txt
+          echo "#### Windows"
+          (
+            cd "${{github.workspace}}/artifacts/windows"
+            for f in *; do
+              echo "$f:"
+              sha256sum "$f"
+              echo ""
+            done
+          )
 
-        cat ${{github.workspace}}/checksums.txt
+          echo "#### Linux"
+          (
+            cd "${{github.workspace}}/artifacts/linux"
+            for f in *; do
+              echo "$f:"
+              sha256sum "$f"
+              echo ""
+            done
+          )
+
+          echo "#### macOS"
+          (
+            cd "${{github.workspace}}/artifacts/macos"
+            for f in *; do
+              echo "$f:"
+              sha256sum "$f"
+              echo ""
+            done
+          )
+
+          echo "#### Software Bill of Materials"
+          (
+            cd "${{github.workspace}}"
+            sha256sum "sbom.spdx.json"
+          )
+        } > "$OUT"
+
+        cat "$OUT"
         
     - name: Create GitHub Release
       uses: softprops/action-gh-release@v2

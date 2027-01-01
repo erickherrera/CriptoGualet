@@ -20,7 +20,7 @@ import {
   assert.equal(asset?.name, "CriptoGualet-1.0.0-win64.exe");
 }
 
-// macOS Apple Silicon (no macOS binary in v1.0.2 yet)
+// macOS Apple Silicon (v1.0.3 includes arm64 DMG)
 {
   const result = detectPlatform({
     userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
@@ -31,7 +31,7 @@ import {
   assert.equal(result.label, "macOS");
   assert.equal(result.arch, "arm64");
   const asset = selectAssetForPlatform(FALLBACK_RELEASE, result);
-  assert.equal(asset, null);
+  assert.equal(asset?.name, "CriptoGualet-1.0.0-macOS-arm64.dmg");
 }
 
 // macOS automatically selects DMG when a future release publishes one

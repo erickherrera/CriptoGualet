@@ -88,14 +88,16 @@ export function DownloadButton({ release }: DownloadButtonProps) {
     : asset
       ? [
           release.tagName,
-          asset.formatLabel,
+          detected?.os === "macos" && /arm64/i.test(asset.name)
+            ? `${asset.formatLabel} (Apple Silicon)`
+            : asset.formatLabel,
           formatBytes(asset.size),
         ]
           .filter(Boolean)
           .join(" · ")
       : isMacPending
         ? `${release.tagName} · macOS build coming soon`
-        : "Available for Windows and Linux";
+        : "Available for Windows, Linux, and macOS";
 
   const handleDownloadClick = () => {
     if (!isDirectDownload) return;

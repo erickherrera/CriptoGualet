@@ -6,7 +6,7 @@ Minimalist Next.js landing page for [CriptoGualet](https://github.com/erickherre
 
 - **Single dynamic download button** — detects Windows, Linux (`.deb` / `.rpm` hint), and macOS via Client Hints (`navigator.userAgentData`) with User-Agent fallback while avoiding mobile misclassification.
 - **Live GitHub Release sync** — fetches `/releases/latest` with Next.js ISR (`revalidate: 3600`), so publishing a new GitHub tag automatically updates download links, version label, and file sizes at zero cost.
-- **Automatic macOS support** — currently displays an honest coming-soon status for `v1.0.2` (since no macOS binary is attached yet) and switches automatically to a direct download as soon as a `.dmg`, `.pkg`, or `macos`/`darwin` archive is uploaded to a release.
+- **macOS support included** — starting with `v1.0.3`, Apple Silicon macOS (`.dmg` / `.zip`) downloads are served directly alongside Windows and Linux, with automatic `arm64` vs. `x64` matching when both architectures are attached.
 - **Minimalist light & dark theme** — follows system color preference using CriptoGualet's Zinc palette and monochrome `CG` monogram.
 - **Zero-cost static/ISR hosting** — ready for Vercel's free Hobby plan.
 
