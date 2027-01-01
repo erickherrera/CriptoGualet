@@ -26,9 +26,17 @@ CriptoGualet uses **SQLCipher** (encrypted SQLite) for persistent data storage. 
 
 ### Database Location
 
-- **Windows**: `%APPDATA%\CriptoGualet\wallet.db`
-- **macOS**: `~/Library/Application Support/CriptoGualet/wallet.db`
-- **Linux**: `~/.local/share/CriptoGualet/wallet.db`
+Installed application (production) and developer builds use completely separate directories, filenames, and encryption key domains:
+
+**Installed Application (Release):**
+- **Windows**: `%LOCALAPPDATA%\CriptoGualet\criptogualet.db`
+- **macOS**: `~/Library/Application Support/CriptoGualet/criptogualet.db`
+- **Linux**: `~/.config/CriptoGualet/criptogualet.db`
+
+**Developer Builds (Debug / local CMake presets):**
+- **Windows**: `%LOCALAPPDATA%\CriptoGualet-Dev\criptogualet-dev.db`
+- **macOS**: `~/Library/Application Support/CriptoGualet-Dev/criptogualet-dev.db`
+- **Linux**: `~/.config/CriptoGualet-Dev/criptogualet-dev.db`
 
 ---
 

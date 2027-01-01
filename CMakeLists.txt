@@ -77,6 +77,19 @@ option(ENABLE_FUZZING "Enable fuzzing targets (requires Clang with libFuzzer)" O
 option(ENABLE_ASAN "Enable AddressSanitizer for Debug configs (Clang/GCC)" OFF)
 option(ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer for Debug configs (Clang/GCC)" OFF)
 option(ENABLE_LTO "Enable Link-Time Optimization for Release configs" OFF)
+option(CRIPTOGUALET_DEV_DATABASE
+  "Store the wallet database in an isolated developer directory instead of the installed app directory"
+  OFF)
+
+# Isolate developer builds from the installed application's user database.
+# Any non-Release configuration (Debug, RelWithDebInfo, etc.) or any build with
+# -DCRIPTOGUALET_DEV_DATABASE=ON (including all local CMakePresets.json presets)
+# uses a separate developer directory, filename, and encryption key salt.
+if(CRIPTOGUALET_DEV_DATABASE)
+  add_compile_definitions(CRIPTOGUALET_USE_DEV_DATABASE=1)
+else()
+  add_compile_definitions("$<$<NOT:$<CONFIG:Release>>:CRIPTOGUALET_USE_DEV_DATABASE=1>")
+endif()
 
 set(CRYPTOGUWALET_VS_STARTUP_TARGET "" CACHE STRING
     "Default Visual Studio startup target (leave empty to select in IDE)")

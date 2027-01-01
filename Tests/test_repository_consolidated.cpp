@@ -7,6 +7,7 @@
 #include "../backend/repository/include/Repository/WalletRepository.h"
 #include "include/TestUtils.h"
 #include <chrono>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -269,6 +270,51 @@ void testEndToEndWorkflow(Repository::UserRepository& userRepo,
     TEST_PASS();
 }
 
+void testDatabasePathIsolation() {
+    TEST_START("Developer vs. Installed Database Isolation");
+
+    const std::string devDir = Auth::GetAppDataDirectory(true);
+    const std::string prodDir = Auth::GetAppDataDirectory(false);
+    const std::string devPath = Auth::GetDefaultDatabasePath(true);
+    const std::string prodPath = Auth::GetDefaultDatabasePath(false);
+
+    TEST_ASSERT(devPath != prodPath,
+                "Developer and installed database paths must be strictly separate");
+    TEST_ASSERT(std::filesystem::path(devPath).filename() == "criptogualet-dev.db",
+                "Developer database filename should be criptogualet-dev.db");
+    TEST_ASSERT(std::filesystem::path(prodPath).filename() == "criptogualet.db",
+                "Installed database filename should be criptogualet.db");
+
+    if (!devDir.empty() && !prodDir.empty()) {
+        TEST_ASSERT(devDir != prodDir,
+                    "Developer and installed app data directories must be strictly separate");
+        TEST_ASSERT(std::filesystem::path(devDir).filename() == "CriptoGualet-Dev",
+                    "Developer directory should end with CriptoGualet-Dev");
+        TEST_ASSERT(std::filesystem::path(prodDir).filename() == "CriptoGualet",
+                    "Installed directory should end with CriptoGualet");
+#ifdef __APPLE__
+        TEST_ASSERT(
+            devPath.find("Library/Application Support/CriptoGualet-Dev") != std::string::npos,
+            "macOS developer DB should reside under Library/Application Support");
+        TEST_ASSERT(prodPath.find("Library/Application Support/CriptoGualet") != std::string::npos,
+                    "macOS installed DB should reside under Library/Application Support");
+#endif
+    }
+
+#ifdef CRIPTOGUALET_USE_DEV_DATABASE
+    TEST_ASSERT(Auth::IsDevDatabaseMode(), "Dev build should report IsDevDatabaseMode() == true");
+    TEST_ASSERT(Auth::GetDefaultDatabasePath() == devPath,
+                "Default database path in dev build should match developer path");
+#else
+    TEST_ASSERT(!Auth::IsDevDatabaseMode(),
+                "Release build should report IsDevDatabaseMode() == false");
+    TEST_ASSERT(Auth::GetDefaultDatabasePath() == prodPath,
+                "Default database path in release build should match installed path");
+#endif
+
+    TEST_PASS();
+}
+
 // ============================================================================
 // Main
 // ============================================================================
@@ -286,6 +332,7 @@ int main() {
     Repository::TransactionRepository txRepo(dbManager);
 
     // Run tests
+    testDatabasePathIsolation();
     testUserCRUDAndAuth(userRepo);
     testWalletAndAddressManagement(walletRepo, userRepo);
     testTransactionManagement(txRepo, walletRepo, userRepo);

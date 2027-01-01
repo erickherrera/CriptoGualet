@@ -86,6 +86,19 @@ bool IsValidPassword(const std::string& password);
 // Should be called once at application startup
 bool InitializeAuthDatabase();
 
+// Returns true when this build targets the isolated developer database rather
+// than the installed production application database.
+bool IsDevDatabaseMode();
+
+// Returns the platform-specific application data directory for the given mode
+// (developer vs. installed production application).
+std::string GetAppDataDirectory(bool devMode);
+
+// Returns the canonical default database path for the given mode or the active
+// build mode (ignoring WALLET_DB_PATH overrides).
+std::string GetDefaultDatabasePath(bool devMode);
+std::string GetDefaultDatabasePath();
+
 // Shutdown and reset database connection
 // Useful for testing to allow reinitialization with different database paths
 bool ShutdownAuthDatabase();

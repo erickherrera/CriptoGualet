@@ -72,6 +72,7 @@ jobs:
           -DCMAKE_TOOLCHAIN_FILE=${{github.workspace}}/vcpkg/scripts/buildsystems/vcpkg.cmake `
           -DVCPKG_TARGET_TRIPLET=x64-windows `
           -DVCPKG_INSTALLED_DIR=${{github.workspace}}/vcpkg_installed `
+          -DCRIPTOGUALET_DEV_DATABASE=OFF `
           -DBUILD_TESTS=OFF `
           -DBUILD_GUI_QT=ON
         
@@ -178,6 +179,7 @@ jobs:
           -DCMAKE_TOOLCHAIN_FILE=${{github.workspace}}/vcpkg/scripts/buildsystems/vcpkg.cmake \
           -DVCPKG_TARGET_TRIPLET=x64-linux \
           -DVCPKG_INSTALLED_DIR=${{github.workspace}}/vcpkg_installed \
+          -DCRIPTOGUALET_DEV_DATABASE=OFF \
           -DBUILD_TESTS=OFF \
           -DBUILD_GUI_QT=ON
         
@@ -260,6 +262,7 @@ jobs:
           -DQt6Svg_DIR="${QTSVG_PREFIX}/lib/cmake/Qt6Svg" \
           -DCMAKE_PREFIX_PATH="${BREW_PREFIX};${QTBASE_PREFIX};${QTSVG_PREFIX}" \
           -DCPACK_SYSTEM_NAME=macOS-arm64 \
+          -DCRIPTOGUALET_DEV_DATABASE=OFF \
           -DBUILD_TESTS=OFF \
           -DBUILD_GUI_QT=ON
 

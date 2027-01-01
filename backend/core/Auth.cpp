@@ -43,6 +43,7 @@ extern "C" {
 #else
 #include <unistd.h>
 #ifdef __APPLE__
+#include <pwd.h>
 #include <uuid/uuid.h>
 #endif
 #ifndef UNLEN
@@ -124,6 +125,65 @@ std::unique_ptr<Repository::WalletRepository>& GetWalletRepo() {
 
 static bool g_databaseInitialized = false;
 
+namespace {
+std::string GetEnvVar(const char* name) {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
+    const char* value = std::getenv(name);
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    return (value != nullptr && value[0] != '\0') ? std::string(value) : std::string();
+}
+}  // namespace
+
+bool Auth::IsDevDatabaseMode() {
+#ifdef CRIPTOGUALET_USE_DEV_DATABASE
+    return true;
+#else
+    return false;
+#endif
+}
+
+std::string Auth::GetAppDataDirectory(bool devMode) {
+    const char* appFolder = devMode ? "CriptoGualet-Dev" : "CriptoGualet";
+#ifdef _WIN32
+    const std::string localAppData = GetEnvVar("LOCALAPPDATA");
+    if (!localAppData.empty()) {
+        return (std::filesystem::path(localAppData) / appFolder).string();
+    }
+    return {};
+#elif defined(__APPLE__)
+    const std::string home = GetEnvVar("HOME");
+    if (!home.empty()) {
+        return (std::filesystem::path(home) / "Library" / "Application Support" / appFolder)
+            .string();
+    }
+    return {};
+#else
+    const std::string home = GetEnvVar("HOME");
+    if (!home.empty()) {
+        return (std::filesystem::path(home) / ".config" / appFolder).string();
+    }
+    return {};
+#endif
+}
+
+std::string Auth::GetDefaultDatabasePath(bool devMode) {
+    const char* dbFilename = devMode ? "criptogualet-dev.db" : "criptogualet.db";
+    const std::string appDir = GetAppDataDirectory(devMode);
+    if (!appDir.empty()) {
+        return (std::filesystem::path(appDir) / dbFilename).string();
+    }
+    return dbFilename;
+}
+
+std::string Auth::GetDefaultDatabasePath() {
+    return GetDefaultDatabasePath(IsDevDatabaseMode());
+}
+
 // Helper: Initialize database and repositories
 static bool InitializeDatabase() {
     if (g_databaseInitialized) {
@@ -133,49 +193,24 @@ static bool InitializeDatabase() {
     try {
         auto& dbManager = Database::DatabaseManager::getInstance();
 
-        // Get database path from environment or use a secure location in Local AppData
-        std::string dbPath;
-
-#ifdef _WIN32
-        const char* localAppData = std::getenv("LOCALAPPDATA");
-        if (localAppData) {
-            std::string appDir = std::string(localAppData) + "\\CriptoGualet";
-
-            // Ensure directory exists
-            DWORD dwAttrib = GetFileAttributesA(appDir.c_str());
-            if (dwAttrib == INVALID_FILE_ATTRIBUTES || !(dwAttrib & FILE_ATTRIBUTE_DIRECTORY)) {
-                CreateDirectoryA(appDir.c_str(), nullptr);
+        // Get database path from environment override or the canonical
+        // build-mode directory (developer builds are isolated from installed apps).
+        std::string dbPath = GetEnvVar("WALLET_DB_PATH");
+        if (dbPath.empty()) {
+            dbPath = Auth::GetDefaultDatabasePath();
+            const std::filesystem::path parentDir = std::filesystem::path(dbPath).parent_path();
+            if (!parentDir.empty()) {
+                std::filesystem::create_directories(parentDir);
             }
-
-            dbPath = appDir + "\\criptogualet.db";
-        } else {
-            dbPath = "criptogualet.db";  // Fallback
         }
-#else
-        const char* home = std::getenv("HOME");
-        if (home) {
-            std::filesystem::path configDir =
-                std::filesystem::path(home) / ".config" / "CriptoGualet";
-            std::filesystem::create_directories(configDir);
-            dbPath = (configDir / "criptogualet.db").string();
-        } else {
-            dbPath = "criptogualet.db";
-        }
-#endif
-
-#pragma warning(push)
-#pragma warning(disable : 4996)  // Suppress getenv warning
-        if (const char* envPath = std::getenv("WALLET_DB_PATH")) {
-            dbPath = envPath;
-        }
-#pragma warning(pop)
 
         // Derive secure encryption key from machine-specific data
         // This binds the database to the specific machine/user context
         std::string encryptionKey;
 
         // Allow test override of encryption key via environment variable
-        if (const char* envKey = std::getenv("WALLET_DB_KEY")) {
+        const std::string envKey = GetEnvVar("WALLET_DB_KEY");
+        if (!envKey.empty()) {
             encryptionKey = envKey;
         } else {
             if (!Auth::DeriveSecureEncryptionKey(encryptionKey)) {
@@ -511,16 +546,12 @@ static inline bool EnsureDir(const fs::path& p) {
     return fs::create_directories(p, ec);
 }
 
-// Get the seed vault directory path
-// Uses %LOCALAPPDATA%\CriptoGualet\seed_vault on Windows for proper permissions
-// Falls back to executable-relative path if LOCALAPPDATA is unavailable
+// Get the seed vault directory path inside the build mode's isolated app data
+// directory (CriptoGualet-Dev for developer builds, CriptoGualet for installed).
 static fs::path GetSeedVaultDir() {
-#ifdef _WIN32
-    // Use LOCALAPPDATA for user-specific storage with proper write permissions
-    const char* localAppData = std::getenv("LOCALAPPDATA");
-    if (localAppData && localAppData[0] != '\0') {
-        fs::path appDir = fs::path(localAppData) / "CriptoGualet";
-        // Ensure the app directory exists
+    const std::string appDirStr = Auth::GetAppDataDirectory(Auth::IsDevDatabaseMode());
+    if (!appDirStr.empty()) {
+        fs::path appDir(appDirStr);
         std::error_code ec;
         if (!fs::exists(appDir, ec)) {
             fs::create_directories(appDir, ec);
@@ -528,6 +559,7 @@ static fs::path GetSeedVaultDir() {
         return appDir / "seed_vault";
     }
 
+#ifdef _WIN32
     // Fallback: try executable-relative path
     char exePath[MAX_PATH] = {0};
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
@@ -586,6 +618,24 @@ bool Auth::DeriveSecureEncryptionKey(std::string& outKey) {
         uint8_t* serialBytes = reinterpret_cast<uint8_t*>(&volumeSerial);
         entropy.insert(entropy.end(), serialBytes, serialBytes + sizeof(volumeSerial));
     }
+#elif defined(__APPLE__)
+    // 1. Get stable macOS account username via UID (consistent across Finder
+    //    and terminal launches, unlike getlogin_r which depends on a TTY).
+    if (struct passwd* pw = getpwuid(getuid()); pw != nullptr && pw->pw_name != nullptr) {
+        entropy.insert(entropy.end(), pw->pw_name, pw->pw_name + strlen(pw->pw_name));
+    } else {
+        const std::string envUser = GetEnvVar("USER");
+        if (!envUser.empty()) {
+            entropy.insert(entropy.end(), envUser.begin(), envUser.end());
+        }
+    }
+
+    // 2. Get immutable macOS hardware UUID (does not fluctuate with DHCP hostnames)
+    uuid_t hostUuid;
+    struct timespec uuidTimeout = {1, 0};
+    if (gethostuuid(hostUuid, &uuidTimeout) == 0) {
+        entropy.insert(entropy.end(), hostUuid, hostUuid + sizeof(hostUuid));
+    }
 #else
     // 1. Get Linux hostname
     char hostname[256];
@@ -599,21 +649,13 @@ bool Auth::DeriveSecureEncryptionKey(std::string& outKey) {
         entropy.insert(entropy.end(), username, username + strlen(username));
     } else {
         // Fallback to USER environment variable
-        const char* envUser = std::getenv("USER");
-        if (envUser) {
-            entropy.insert(entropy.end(), envUser, envUser + strlen(envUser));
+        const std::string envUser = GetEnvVar("USER");
+        if (!envUser.empty()) {
+            entropy.insert(entropy.end(), envUser.begin(), envUser.end());
         }
     }
 
-    // 3. Get hardware/machine identifier
-#ifdef __APPLE__
-    uuid_t hostUuid;
-    struct timespec uuidTimeout = {1, 0};
-    if (gethostuuid(hostUuid, &uuidTimeout) == 0) {
-        entropy.insert(entropy.end(), hostUuid, hostUuid + sizeof(hostUuid));
-    }
-#else
-    // Get machine-id (standard on most modern Linux distros)
+    // 3. Get machine-id (standard on most modern Linux distros)
     std::ifstream machineIdFile("/etc/machine-id");
     if (!machineIdFile) {
         machineIdFile.open("/var/lib/dbus/machine-id");
@@ -627,10 +669,10 @@ bool Auth::DeriveSecureEncryptionKey(std::string& outKey) {
         }
     }
 #endif
-#endif
 
-    // 4. Add application-specific constant salt
-    const char* appSalt = "CriptoGualet-v1.0-DatabaseEncryption";
+    // 4. Add application-specific constant salt (distinct domain for dev builds)
+    const char* appSalt = Auth::IsDevDatabaseMode() ? "CriptoGualet-v1.0-Dev-DatabaseEncryption"
+                                                    : "CriptoGualet-v1.0-DatabaseEncryption";
     entropy.insert(entropy.end(), appSalt, appSalt + strlen(appSalt));
 
     // Ensure we have sufficient entropy

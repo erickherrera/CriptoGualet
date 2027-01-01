@@ -119,8 +119,8 @@ CriptoGualetQt::CriptoGualetQt(QWidget* parent)
 
 bool CriptoGualetQt::initializeRepositories() {
     try {
-#ifndef Q_OS_WIN
-        // Preserve wallets created by older Linux builds, where the UI initialized
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS) && !defined(CRIPTOGUALET_USE_DEV_DATABASE)
+        // Preserve wallets created by older Linux release builds, where the UI initialized
         // the database in the working directory before Auth could select its config path.
         if (!std::getenv("WALLET_DB_PATH")) {
             if (const char* home = std::getenv("HOME")) {
@@ -1104,7 +1104,11 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
 
+#ifdef CRIPTOGUALET_USE_DEV_DATABASE
+    app.setApplicationName("CriptoGualet-Dev");
+#else
     app.setApplicationName("CriptoGualet");
+#endif
     app.setApplicationVersion("1.0");
     app.setOrganizationName("CriptoGualet");
     app.setWindowIcon(QIcon(":/icons/icons/logo_criptogualet.ico"));
