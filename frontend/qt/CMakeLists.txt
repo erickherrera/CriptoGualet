@@ -55,8 +55,8 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
   endif()
 
   # MACOSX_BUNDLE is ignored on non-Apple platforms; on macOS it produces
-  # CriptoGualetQt.app (required by the APPLE packaging branch below and by
-  # CPack DragNDrop).
+  # CriptoGualet.app (via OUTPUT_NAME below, required by the APPLE packaging
+  # branch and by CPack DragNDrop).
   add_executable(CriptoGualetQt WIN32 MACOSX_BUNDLE ${CRIPTO_GUALET_QT_SOURCES})
 
   set(QT_LINK_LIBRARIES
@@ -106,9 +106,10 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
     ${Qt6Concurrent_INCLUDE_DIRS}
   )
 
-  # macOS bundle metadata (used to generate CriptoGualetQt.app/Info.plist)
+  # macOS bundle metadata (used to generate CriptoGualet.app/Info.plist)
   if(APPLE)
     set_target_properties(CriptoGualetQt PROPERTIES
+      OUTPUT_NAME "CriptoGualet"
       MACOSX_BUNDLE_GUI_IDENTIFIER "com.criptogualet.CriptoGualet"
       MACOSX_BUNDLE_BUNDLE_NAME "CriptoGualet"
       MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
@@ -194,7 +195,7 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
   # transitive dependencies are correctly bundled and discoverable at runtime.
 
   # 1. Install the main executable
-  #    - On macOS the executable is a bundle (CriptoGualetQt.app) staged at the
+  #    - On macOS the executable is a bundle (CriptoGualet.app) staged at the
   #      install root for CPack DragNDrop; on other platforms a plain binary in
   #      ${CMAKE_INSTALL_BINDIR} (bin).
   install(TARGETS CriptoGualetQt
@@ -219,7 +220,7 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
   if(EXISTS "${ASSETS_SOURCE_DIR}")
     message(STATUS "Installing assets from: ${ASSETS_SOURCE_DIR}")
     if(APPLE)
-      set(ASSETS_INSTALL_DEST "CriptoGualetQt.app/Contents/Resources/assets")
+      set(ASSETS_INSTALL_DEST "CriptoGualet.app/Contents/Resources/assets")
     else()
       set(ASSETS_INSTALL_DEST "${CMAKE_INSTALL_BINDIR}/assets")
     endif()
@@ -595,7 +596,7 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
     # macOS Bundle Handling
     # -----------------------------------------------------------------------------
     # On macOS, the executable target has MACOSX_BUNDLE set, so installing the
-    # RUNTIME places CriptoGualetQt.app at the install root (BUNDLE DESTINATION ".").
+    # RUNTIME places CriptoGualet.app at the install root (BUNDLE DESTINATION ".").
     # Prefer Qt's official macdeployqt to bundle Qt frameworks, plugins, and
     # rewrite non-system library paths (e.g. Homebrew libsqlcipher.dylib), then
     # ad-hoc sign the bundle for Apple Silicon launch compatibility.
@@ -610,7 +611,7 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
     if(MACDEPLOYQT_EXECUTABLE)
       message(STATUS "macdeployqt: ${MACDEPLOYQT_EXECUTABLE}")
       install(CODE "
-        set(BUNDLE_PATH \"\${CMAKE_INSTALL_PREFIX}/CriptoGualetQt.app\")
+        set(BUNDLE_PATH \"\${CMAKE_INSTALL_PREFIX}/CriptoGualet.app\")
         set(MACDEPLOYQT_EXE \"${MACDEPLOYQT_EXECUTABLE}\")
 
         if(EXISTS \"\${BUNDLE_PATH}\")
@@ -646,7 +647,7 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
       install(CODE "
         include(BundleUtilities)
 
-        set(BUNDLE_PATH \"\${CMAKE_INSTALL_PREFIX}/CriptoGualetQt.app\")
+        set(BUNDLE_PATH \"\${CMAKE_INSTALL_PREFIX}/CriptoGualet.app\")
 
         if(EXISTS \"\${BUNDLE_PATH}\")
           set(SEARCH_DIRS

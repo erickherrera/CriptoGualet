@@ -2,7 +2,7 @@
 
 Usage:
     dmgbuild -s resources/macos/dmg_settings.py \
-        -D app=/path/to/CriptoGualetQt.app \
+        -D app=/path/to/CriptoGualet.app \
         -D resources=resources/macos \
         "CriptoGualet" \
         CriptoGualet-macOS-arm64.dmg
@@ -10,7 +10,7 @@ Usage:
 
 import os
 
-app_path = defines.get("app", "CriptoGualetQt.app")
+app_path = defines.get("app", "CriptoGualet.app")
 app_name = os.path.basename(app_path.rstrip(os.sep))
 resources_dir = defines["resources"] if "resources" in defines else os.getcwd()
 

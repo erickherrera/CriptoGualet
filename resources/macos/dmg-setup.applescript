@@ -14,7 +14,7 @@ on run argv
       set icon size of viewOptions to 112
       set text size of viewOptions to 13
       set background picture of viewOptions to file ".background:background.tiff"
-      set position of item "CriptoGualetQt.app" of container window to {160, 175}
+      set position of item "CriptoGualet.app" of container window to {160, 175}
       set position of item "Applications" of container window to {440, 175}
       close
       open

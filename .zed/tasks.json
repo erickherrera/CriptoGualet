@@ -40,7 +40,7 @@
     "command": "sh",
     "args": [
       "-c",
-      "cmake --build --preset macos-dbg --target CriptoGualetQt --parallel && ./out/build/macos-dbg/bin/CriptoGualetQt.app/Contents/MacOS/CriptoGualetQt"
+      "cmake --build --preset macos-dbg --target CriptoGualetQt --parallel && ./out/build/macos-dbg/bin/CriptoGualet.app/Contents/MacOS/CriptoGualet"
     ],
     "cwd": "$ZED_WORKTREE_ROOT",
     "env": {

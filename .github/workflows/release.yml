@@ -312,7 +312,7 @@ jobs:
         "$VENV_DIR/bin/pip" install --quiet "dmgbuild>=1.6.7"
         "$VENV_DIR/bin/dmgbuild" \
           -s "${{github.workspace}}/resources/macos/dmg_settings.py" \
-          -D app="${INSTALL_DIR}/CriptoGualetQt.app" \
+          -D app="${INSTALL_DIR}/CriptoGualet.app" \
           -D resources="${{github.workspace}}/resources/macos" \
           "CriptoGualet" \
           "$DMG_PATH"
@@ -329,7 +329,7 @@ jobs:
         hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT_DIR"
         trap 'hdiutil detach "$MOUNT_DIR" -quiet || true; rmdir "$MOUNT_DIR" || true' EXIT
 
-        APP_PATH="$MOUNT_DIR/CriptoGualetQt.app"
+        APP_PATH="$MOUNT_DIR/CriptoGualet.app"
         echo "DMG contents:"
         ls -la "$MOUNT_DIR"
         test -d "$APP_PATH" || { echo "ERROR: Missing $APP_PATH"; exit 1; }
@@ -339,13 +339,13 @@ jobs:
           echo "ERROR: Missing DMG background image"
           exit 1
         fi
-        test -f "$APP_PATH/Contents/MacOS/CriptoGualetQt" || { echo "ERROR: Missing executable"; exit 1; }
+        test -f "$APP_PATH/Contents/MacOS/CriptoGualet" || { echo "ERROR: Missing executable"; exit 1; }
         test -f "$APP_PATH/Contents/Resources/CriptoGualet.icns" || { echo "ERROR: Missing app icon"; exit 1; }
         test -f "$APP_PATH/Contents/Resources/assets/bip39/english.txt" || { echo "ERROR: Missing BIP-39 wordlist"; exit 1; }
         test -d "$APP_PATH/Contents/Frameworks/QtCore.framework" || { echo "ERROR: Missing QtCore.framework"; exit 1; }
         echo "Checking linked dylibs:"
-        otool -L "$APP_PATH/Contents/MacOS/CriptoGualetQt"
-        if otool -L "$APP_PATH/Contents/MacOS/CriptoGualetQt" | grep -Eq '/opt/homebrew|/usr/local'; then
+        otool -L "$APP_PATH/Contents/MacOS/CriptoGualet"
+        if otool -L "$APP_PATH/Contents/MacOS/CriptoGualet" | grep -Eq '/opt/homebrew|/usr/local'; then
           echo "ERROR: Non-relocatable Homebrew/usr/local dylib reference found!"
           exit 1
         fi
@@ -507,8 +507,8 @@ jobs:
           - **TAR.GZ:** Extract and run `./CriptoGualetQt`
 
           **macOS:**
-          1. Open the `.dmg` and drag `CriptoGualetQt.app` into **Applications**
-          2. Because this release is ad-hoc signed (not yet Apple notarized), on first launch right-click **CriptoGualetQt.app** → **Open** (or run `xattr -cr /Applications/CriptoGualetQt.app`)
+          1. Open the `.dmg` and drag `CriptoGualet.app` into **Applications**
+          2. Because this release is ad-hoc signed (not yet Apple notarized), on first launch right-click **CriptoGualet.app** → **Open** (or run `xattr -cr /Applications/CriptoGualet.app`)
 
           ### Checksums and SBOM
           See `checksums.txt` for SHA256 checksums of all files, and
