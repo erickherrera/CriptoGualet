@@ -188,20 +188,25 @@ export function selectAssetForPlatform(
         release.linux.all[0] ??
         null
       );
-    case "macos":
+    case "macos": {
+      const macDmgs = release.macos.all.filter((a) =>
+        a.name.toLowerCase().endsWith(".dmg")
+      );
+      const candidates = macDmgs.length > 0 ? macDmgs : release.macos.all;
       if (detected.arch === "arm64") {
-        const armAsset = release.macos.all.find((a) =>
+        const armAsset = candidates.find((a) =>
           /arm64|aarch64|apple/i.test(a.name)
         );
         if (armAsset) return armAsset;
       }
       if (detected.arch === "x64") {
-        const intelAsset = release.macos.all.find((a) =>
+        const intelAsset = candidates.find((a) =>
           /x64|x86_64|intel|amd64/i.test(a.name)
         );
         if (intelAsset) return intelAsset;
       }
       return release.macos.primary;
+    }
     case "unknown":
     default:
       return null;

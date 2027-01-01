@@ -48,6 +48,10 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
 
   if(WIN32)
     list(APPEND CRIPTO_GUALET_QT_SOURCES "../../resources/app.rc")
+  elseif(APPLE AND EXISTS "${CMAKE_SOURCE_DIR}/resources/macos/CriptoGualet.icns")
+    list(APPEND CRIPTO_GUALET_QT_SOURCES "../../resources/macos/CriptoGualet.icns")
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/resources/macos/CriptoGualet.icns" PROPERTIES
+      MACOSX_PACKAGE_LOCATION "Resources")
   endif()
 
   # MACOSX_BUNDLE is ignored on non-Apple platforms; on macOS it produces
@@ -111,6 +115,7 @@ if(BUILD_GUI_QT AND Qt6_FOUND)
       MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
       MACOSX_BUNDLE_LONG_VERSION_STRING "${PROJECT_VERSION}"
       MACOSX_BUNDLE_COPYRIGHT "Copyright (c) CriptoGualet Team"
+      MACOSX_BUNDLE_ICON_FILE "CriptoGualet.icns"
     )
   endif()
 

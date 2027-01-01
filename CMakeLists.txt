@@ -571,10 +571,19 @@ if(WIN32)
 elseif(APPLE)
   set(CPACK_GENERATOR "DragNDrop;ZIP")
   set(CPACK_DMG_VOLUME_NAME "CriptoGualet")
-  set(CPACK_BUNDLE_NAME "CriptoGualet")
+  set(CPACK_DMG_FORMAT "UDZO")
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/macos/dmg-background.tiff")
+    set(CPACK_DMG_BACKGROUND_IMAGE
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/macos/dmg-background.tiff")
+  endif()
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/macos/dmg-setup.applescript")
+    set(CPACK_DMG_DS_STORE_SETUP_SCRIPT
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/macos/dmg-setup.applescript")
+  endif()
   # The .app bundle itself is produced by frontend/qt (MACOSX_BUNDLE on the
   # executable, BUNDLE DESTINATION ".") and staged by CPack from the install
-  # tree. DragNDrop generates a default Info.plist for the bundle.
+  # tree. CI builds the release .dmg with dmgbuild for headless Finder-free
+  # .DS_Store generation; local `cpack -G DragNDrop` uses the script above.
 
 elseif(UNIX AND NOT APPLE)
   set(CPACK_GENERATOR "TGZ;DEB;RPM")

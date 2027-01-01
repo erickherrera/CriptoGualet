@@ -69,6 +69,33 @@ import {
   );
 }
 
+// macOS always prefers .dmg over .zip even if .zip appears first
+{
+  const zipFirstRelease = parseGitHubRelease({
+    tag_name: "v1.1.1",
+    html_url: "https://github.com/erickherrera/CriptoGualet/releases/tag/v1.1.1",
+    assets: [
+      {
+        name: "CriptoGualet-1.1.1-macOS-arm64.zip",
+        browser_download_url: "https://example.com/CriptoGualet-1.1.1-macOS-arm64.zip",
+        size: 60_000_000,
+      },
+      {
+        name: "CriptoGualet-1.1.1-macOS-arm64.dmg",
+        browser_download_url: "https://example.com/CriptoGualet-1.1.1-macOS-arm64.dmg",
+        size: 60_000_000,
+      },
+    ],
+  });
+  const armMac = detectPlatform({
+    userAgentData: { platform: "macOS", architecture: "arm64", mobile: false },
+  });
+  assert.equal(
+    selectAssetForPlatform(zipFirstRelease, armMac)?.name,
+    "CriptoGualet-1.1.1-macOS-arm64.dmg"
+  );
+}
+
 // Linux Ubuntu/generic -> .deb
 {
   const result = detectPlatform({
