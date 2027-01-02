@@ -389,49 +389,79 @@ jobs:
             local artifact="$1"
             local out_json="${RUNNER_TEMP}/notary-result.json"
             rm -f "$out_json"
-            echo "Submitting $(basename "$artifact") to Apple notary service..."
-            set +e
+            echo "Uploading $(basename "$artifact") to Apple notary service..."
             xcrun notarytool submit "$artifact" \
               --key "$API_KEY_PATH" \
               --key-id "$APPLE_API_KEY_ID" \
               --issuer "$APPLE_API_ISSUER_ID" \
-              --wait \
+              --no-wait \
               --output-format json > "$out_json"
-            local rc=$?
-            set -e
             cat "$out_json"
-            local sub_id status
-            sub_id="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("id",""))' "$out_json" 2>/dev/null || true)"
-            status="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("status",""))' "$out_json" 2>/dev/null || true)"
-            if [ "$rc" -ne 0 ] || [ "$status" != "Accepted" ]; then
-              echo "ERROR: Notarization failed for $artifact (rc=$rc, status=$status)"
-              if [ -n "$sub_id" ]; then
-                echo "Fetching Apple notarization log for submission $sub_id:"
+
+            local sub_id
+            sub_id="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("id",""))' "$out_json")"
+            if [ -z "$sub_id" ]; then
+              echo "ERROR: Could not parse submission ID from notarytool output."
+              exit 1
+            fi
+            echo "Notarization submission ID: $sub_id"
+
+            # Poll with retry tolerance for transient network blips (up to 45 minutes)
+            local max_polls=135
+            local poll=0
+            local status="In Progress"
+            while [ "$poll" -lt "$max_polls" ]; do
+              poll=$((poll + 1))
+              sleep 20
+              local info_json="${RUNNER_TEMP}/notary-info.json"
+              set +e
+              xcrun notarytool info "$sub_id" \
+                --key "$API_KEY_PATH" \
+                --key-id "$APPLE_API_KEY_ID" \
+                --issuer "$APPLE_API_ISSUER_ID" \
+                --output-format json > "$info_json" 2>&1
+              local rc=$?
+              set -e
+              if [ "$rc" -ne 0 ]; then
+                echo "Poll $poll/$max_polls: transient notarytool error (rc=$rc), retrying..."
+                cat "$info_json" || true
+                continue
+              fi
+              status="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("status",""))' "$info_json" 2>/dev/null || true)"
+              echo "Poll $poll/$max_polls: status=$status"
+              if [ "$status" = "Accepted" ]; then
+                return 0
+              elif [ "$status" != "In Progress" ] && [ -n "$status" ]; then
+                echo "ERROR: Notarization failed for $artifact (status=$status)"
                 xcrun notarytool log "$sub_id" \
                   --key "$API_KEY_PATH" \
                   --key-id "$APPLE_API_KEY_ID" \
                   --issuer "$APPLE_API_ISSUER_ID" || true
+                exit 1
               fi
-              exit 1
-            fi
+            done
+
+            echo "ERROR: Timed out waiting for Apple notarization (submission $sub_id still $status)."
+            echo "Note: First-ever submissions from a newly created Developer ID certificate can take"
+            echo "several hours on Apple's side. Check status with: xcrun notarytool info $sub_id"
+            exit 1
           }
 
           # 1. Sign CriptoGualet.app inside-out with Hardened Runtime + timestamp
           "${{github.workspace}}/scripts/sign-macos-app.sh" "$APP_BUNDLE" "$SIGNING_IDENTITY"
 
-          # 2. Notarize & staple CriptoGualet.app, then package portable ZIP with stapled ticket
-          rm -f "$ZIP_PATH"
-          ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
-          notarize_file "$ZIP_PATH"
-          xcrun stapler staple "$APP_BUNDLE"
-          rm -f "$ZIP_PATH"
-          ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
-
-          # 3. Build styled DMG from signed+stapled app, then sign, notarize, and staple the DMG
+          # 2. Build styled DMG from signed app, sign DMG, and submit a single notarization
+          #    (Apple notarizes both the DMG and CriptoGualet.app inside it together).
           build_dmg
           codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$DMG_PATH"
           notarize_file "$DMG_PATH"
+
+          # 3. Staple the notarization ticket onto both the DMG and CriptoGualet.app,
+          #    then package the portable ZIP from the signed + stapled app bundle.
           xcrun stapler staple "$DMG_PATH"
+          xcrun stapler staple "$APP_BUNDLE"
+          rm -f "$ZIP_PATH"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
 
           echo "notarized=true" >> "$GITHUB_OUTPUT"
         else
@@ -480,7 +510,6 @@ jobs:
         if [ "$IS_NOTARIZED" = "true" ]; then
           echo "Verifying Apple notarization staple and Gatekeeper assessment..."
           xcrun stapler validate "$DMG"
-          xcrun stapler validate "$APP_PATH"
           spctl --assess --type execute --verbose=4 "$APP_PATH"
         fi
         echo "macOS bundle verification succeeded."
@@ -490,7 +519,7 @@ jobs:
       shell: bash
       run: |
         security delete-keychain "${RUNNER_TEMP}/app-signing.keychain-db" 2>/dev/null || true
-        rm -f "${RUNNER_TEMP}/build_certificate.p12" "${RUNNER_TEMP}/AuthKey.p8" "${RUNNER_TEMP}/notary-result.json"
+        rm -f "${RUNNER_TEMP}/build_certificate.p12" "${RUNNER_TEMP}/AuthKey.p8" "${RUNNER_TEMP}/notary-result.json" "${RUNNER_TEMP}/notary-info.json"
 
     - name: Upload macOS Release Package
       uses: actions/upload-artifact@v4
