@@ -216,6 +216,8 @@ jobs:
   build-macos:
     name: Build macOS (arm64)
     runs-on: macos-15
+    outputs:
+      notarized: ${{ steps.package-macos.outputs.notarized }}
 
     steps:
     - name: Checkout code
@@ -283,21 +285,26 @@ jobs:
         set -euo pipefail
         cmake --build "${{github.workspace}}/build/macos" --parallel "$(sysctl -n hw.ncpu)"
 
-    - name: Package macOS Release (Drag-and-Drop DMG + ZIP)
+    - name: Package macOS Release (Sign, Notarize, Drag-and-Drop DMG + ZIP)
+      id: package-macos
       working-directory: ${{github.workspace}}/build/macos
       shell: bash
+      env:
+        APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+        APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+        APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
       run: |
         set -euo pipefail
         RELEASE_DIR="${{github.workspace}}/build/macos/release"
         INSTALL_DIR="${{github.workspace}}/build/macos/install"
         mkdir -p "$RELEASE_DIR"
 
-        # Build portable ZIP with CPack (runs macdeployqt + ad-hoc codesign)
-        cpack -G "ZIP" -C Release -B "$RELEASE_DIR"
-
-        # Stage app bundle with macdeployqt + ad-hoc codesign for DMG
+        # Stage app bundle with macdeployqt + initial ad-hoc signature
         rm -rf "$INSTALL_DIR"
         cmake --install "${{github.workspace}}/build/macos" --config Release --component Runtime --prefix "$INSTALL_DIR"
+        APP_BUNDLE="${INSTALL_DIR}/CriptoGualet.app"
 
         # Determine exact package filename from CPackConfig.cmake
         PKG_NAME="$(sed -n 's/^set(CPACK_PACKAGE_FILE_NAME "\(.*\)")$/\1/p' CPackConfig.cmake | head -n 1)"
@@ -305,23 +312,143 @@ jobs:
           PKG_NAME="CriptoGualet-macOS-arm64"
         fi
         DMG_PATH="${RELEASE_DIR}/${PKG_NAME}.dmg"
+        ZIP_PATH="${RELEASE_DIR}/${PKG_NAME}.zip"
 
-        # Create styled drag-and-drop DMG headlessly via dmgbuild (no Finder/AppleScript needed)
-        VENV_DIR="${RUNNER_TEMP}/dmgbuild-venv"
-        python3 -m venv "$VENV_DIR"
-        "$VENV_DIR/bin/pip" install --quiet "dmgbuild>=1.6.7"
-        "$VENV_DIR/bin/dmgbuild" \
-          -s "${{github.workspace}}/resources/macos/dmg_settings.py" \
-          -D app="${INSTALL_DIR}/CriptoGualet.app" \
-          -D resources="${{github.workspace}}/resources/macos" \
-          "CriptoGualet" \
-          "$DMG_PATH"
+        # Check Apple Developer ID signing & notarization secrets
+        SECRET_COUNT=0
+        MISSING_SECRETS=()
+        for var in APPLE_CERTIFICATE_P12_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+          if [ -n "${!var:-}" ]; then
+            SECRET_COUNT=$((SECRET_COUNT + 1))
+          else
+            MISSING_SECRETS+=("$var")
+          fi
+        done
+
+        if [ "$SECRET_COUNT" -gt 0 ] && [ "$SECRET_COUNT" -lt 5 ]; then
+          echo "ERROR: Partial Apple signing/notarization secrets configured."
+          echo "Missing: ${MISSING_SECRETS[*]}"
+          exit 1
+        fi
+
+        DO_NOTARIZE=false
+        if [ "$SECRET_COUNT" -eq 5 ]; then
+          DO_NOTARIZE=true
+        fi
+
+        # Helper to build the styled drag-and-drop DMG headlessly via dmgbuild
+        build_dmg() {
+          rm -f "$DMG_PATH"
+          local venv_dir="${RUNNER_TEMP}/dmgbuild-venv"
+          if [ ! -x "${venv_dir}/bin/dmgbuild" ]; then
+            python3 -m venv "$venv_dir"
+            "${venv_dir}/bin/pip" install --quiet "dmgbuild>=1.6.7"
+          fi
+          "${venv_dir}/bin/dmgbuild" \
+            -s "${{github.workspace}}/resources/macos/dmg_settings.py" \
+            -D app="$APP_BUNDLE" \
+            -D resources="${{github.workspace}}/resources/macos" \
+            "CriptoGualet" \
+            "$DMG_PATH"
+        }
+
+        if [ "$DO_NOTARIZE" = true ]; then
+          echo "Apple Developer ID secrets found — signing and notarizing macOS release..."
+
+          CERT_PATH="${RUNNER_TEMP}/build_certificate.p12"
+          API_KEY_PATH="${RUNNER_TEMP}/AuthKey.p8"
+          KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+
+          printf '%s' "$APPLE_CERTIFICATE_P12_BASE64" | tr -d '[:space:]' | base64 --decode > "$CERT_PATH"
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | tr -d '[:space:]' | base64 --decode > "$API_KEY_PATH"
+          chmod 600 "$CERT_PATH" "$API_KEY_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security import "$CERT_PATH" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -A -f pkcs12 \
+            -k "$KEYCHAIN_PATH"
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASS" \
+            "$KEYCHAIN_PATH"
+
+          SIGNING_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk '/Developer ID Application:/ {print $2; exit}')"
+          if [ -z "$SIGNING_IDENTITY" ]; then
+            echo "ERROR: No 'Developer ID Application' signing identity found in imported .p12."
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+            exit 1
+          fi
+          echo "Using Developer ID Application identity: $SIGNING_IDENTITY"
+
+          notarize_file() {
+            local artifact="$1"
+            local out_json="${RUNNER_TEMP}/notary-result.json"
+            rm -f "$out_json"
+            echo "Submitting $(basename "$artifact") to Apple notary service..."
+            set +e
+            xcrun notarytool submit "$artifact" \
+              --key "$API_KEY_PATH" \
+              --key-id "$APPLE_API_KEY_ID" \
+              --issuer "$APPLE_API_ISSUER_ID" \
+              --wait \
+              --output-format json > "$out_json"
+            local rc=$?
+            set -e
+            cat "$out_json"
+            local sub_id status
+            sub_id="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("id",""))' "$out_json" 2>/dev/null || true)"
+            status="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("status",""))' "$out_json" 2>/dev/null || true)"
+            if [ "$rc" -ne 0 ] || [ "$status" != "Accepted" ]; then
+              echo "ERROR: Notarization failed for $artifact (rc=$rc, status=$status)"
+              if [ -n "$sub_id" ]; then
+                echo "Fetching Apple notarization log for submission $sub_id:"
+                xcrun notarytool log "$sub_id" \
+                  --key "$API_KEY_PATH" \
+                  --key-id "$APPLE_API_KEY_ID" \
+                  --issuer "$APPLE_API_ISSUER_ID" || true
+              fi
+              exit 1
+            fi
+          }
+
+          # 1. Sign CriptoGualet.app inside-out with Hardened Runtime + timestamp
+          "${{github.workspace}}/scripts/sign-macos-app.sh" "$APP_BUNDLE" "$SIGNING_IDENTITY"
+
+          # 2. Notarize & staple CriptoGualet.app, then package portable ZIP with stapled ticket
+          rm -f "$ZIP_PATH"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+          notarize_file "$ZIP_PATH"
+          xcrun stapler staple "$APP_BUNDLE"
+          rm -f "$ZIP_PATH"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+
+          # 3. Build styled DMG from signed+stapled app, then sign, notarize, and staple the DMG
+          build_dmg
+          codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$DMG_PATH"
+          notarize_file "$DMG_PATH"
+          xcrun stapler staple "$DMG_PATH"
+
+          echo "notarized=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Apple Developer ID secrets not set — packaging ad-hoc signed macOS release."
+          rm -f "$ZIP_PATH"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+          build_dmg
+          echo "notarized=false" >> "$GITHUB_OUTPUT"
+        fi
 
         echo "Created packages:"
         ls -lh "$RELEASE_DIR"/*.dmg "$RELEASE_DIR"/*.zip
 
     - name: Verify macOS App Bundle
       shell: bash
+      env:
+        IS_NOTARIZED: ${{ steps.package-macos.outputs.notarized }}
       run: |
         set -euo pipefail
         DMG="$(ls "${{github.workspace}}/build/macos/release"/*.dmg | head -n 1)"
@@ -350,7 +477,20 @@ jobs:
           exit 1
         fi
         codesign --verify --deep --strict "$APP_PATH"
+        if [ "$IS_NOTARIZED" = "true" ]; then
+          echo "Verifying Apple notarization staple and Gatekeeper assessment..."
+          xcrun stapler validate "$DMG"
+          xcrun stapler validate "$APP_PATH"
+          spctl --assess --type execute --verbose=4 "$APP_PATH"
+        fi
         echo "macOS bundle verification succeeded."
+
+    - name: Cleanup macOS signing credentials
+      if: always()
+      shell: bash
+      run: |
+        security delete-keychain "${RUNNER_TEMP}/app-signing.keychain-db" 2>/dev/null || true
+        rm -f "${RUNNER_TEMP}/build_certificate.p12" "${RUNNER_TEMP}/AuthKey.p8" "${RUNNER_TEMP}/notary-result.json"
 
     - name: Upload macOS Release Package
       uses: actions/upload-artifact@v4
@@ -508,7 +648,7 @@ jobs:
 
           **macOS:**
           1. Open the `.dmg` and drag `CriptoGualet.app` into **Applications**
-          2. Because this release is ad-hoc signed (not yet Apple notarized), on first launch right-click **CriptoGualet.app** → **Open** (or run `xattr -cr /Applications/CriptoGualet.app`)
+          2. ${{ needs.build-macos.outputs.notarized == 'true' && 'Launch **CriptoGualet** from Applications (signed and notarized with Apple Developer ID)' || 'Because this release is ad-hoc signed (not yet Apple notarized), on first launch right-click **CriptoGualet.app** → **Open** (or run `xattr -cr /Applications/CriptoGualet.app`)' }}
 
           ### Checksums and SBOM
           See `checksums.txt` for SHA256 checksums of all files, and
